@@ -47,6 +47,7 @@ def _bringup(context, *unused_args, **unused_kwargs):
     driver_config = yaml.safe_load((driver_share / 'config' / 'control_command.yaml').read_text(encoding='utf-8'))
     keys = driver_config['register_keys']
     keys['custom_map_mode'] = 1 if mode == 'mapping' else 2
+    keys['recorddata'] = 0
     keys['relocalization_map_abs_path'] = '' if mode == 'mapping' else str(odin_map)
     keys['mapping_result_dest_dir'] = str(world_dir)
     keys['mapping_result_file_name'] = f'{world}.bin'
