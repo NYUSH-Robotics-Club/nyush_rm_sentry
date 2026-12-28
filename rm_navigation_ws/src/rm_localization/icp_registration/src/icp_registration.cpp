@@ -83,6 +83,10 @@ IcpNode::IcpNode(const rclcpp::NodeOptions &options)
     tf2::Quaternion q;
     q.setRPY(initial_pose_vec.at(3), initial_pose_vec.at(4),
              initial_pose_vec.at(5));
+    initial_pose_.orientation.x = q.x();
+    initial_pose_.orientation.y = q.y();
+    initial_pose_.orientation.z = q.z();
+    initial_pose_.orientation.w = q.w();
   } catch (const std::out_of_range &ex) {
     RCLCPP_ERROR(this->get_logger(),
                  "initial_pose is not a vector with 6 elements, what():%s",
@@ -296,9 +300,13 @@ Eigen::Matrix4d IcpNode::multiAlignSync(PointCloudXYZI::Ptr source,
   RCLCPP_INFO(this->get_logger(), "initial guess: %f, %f, %f, %f, %f, %f",
               xyz(0), xyz(1), xyz(2), rpy(0), rpy(1), rpy(2));
 
+  const int yaw_steps =
+      yaw_resolution_ > 1e-6
+          ? static_cast<int>(std::round(yaw_offset_ / yaw_resolution_))
+          : 0;
   for (int i = -1; i <= 1; i++) {
     for (int j = -1; j <= 1; j++) {
-      for (int k = -yaw_offset_; k <= yaw_offset_; k++) {
+      for (int k = -yaw_steps; k <= yaw_steps; k++) {
         Eigen::Vector3f pos(xyz(0) + i * xy_offset_, xyz(1) + j * xy_offset_,
                             xyz(2));
         Eigen::AngleAxisf yawAngle(rpy(2) + k * yaw_resolution_,

@@ -10,7 +10,10 @@ import time
 from pathlib import Path
 
 import rclpy
-from odin_ros_driver.srv import SaveMap
+try:
+    from odin_ros_driver.srv import SaveMap
+except ImportError:
+    SaveMap = None
 from odin_pcd_to_pgm import save_grid
 from rclpy.node import Node
 
@@ -32,10 +35,15 @@ def find_map_to_ply(explicit):
         if not path.is_file() or not os.access(path, os.X_OK):
             raise RuntimeError(f'map_to_ply is missing or not executable: {path}')
         return str(path)
-    for name in ('map_to_ply', 'map_to_ply_arm64_v1.2.0', 'map_to_ply_amd64_v1.2.0'):
+    for name in ('map_to_ply', 'map_to_ply_amd64_v1.2.0', 'map_to_ply_arm64_v1.2.0'):
         path = shutil.which(name)
         if path:
             return path
+    local_bin = Path.home() / '.local' / 'bin'
+    for name in ('map_to_ply', 'map_to_ply_amd64_v1.2.0', 'map_to_ply_arm64_v1.2.0'):
+        candidate_path = local_bin / name
+        if candidate_path.is_file() and os.access(candidate_path, os.X_OK):
+            return str(candidate_path)
     raise RuntimeError('map_to_ply is not installed; set ODIN_MAP_TO_PLY to the official executable')
 
 
@@ -107,16 +115,27 @@ def main():
     parser.add_argument('--floor-z', type=float, help='Override estimated floor height in map coordinates')
     parser.add_argument('--map-to-ply', help='Path to the official map_to_ply executable; '
                         'defaults to ODIN_MAP_TO_PLY or PATH')
+    parser.add_argument('--command-file', default='/tmp/odin_command.txt',
+                        help='Fallback Odin v0.14 command file when /odin1/save_map service is absent')
     args = parser.parse_args()
     target = Path(args.map_dir).expanduser() / f'{args.world}.bin'
     status_path = Path(f'{target}.save_status')
     rclpy.init()
     node = Node('finish_odin_mapping')
     try:
-        save_client = node.create_client(SaveMap, '/odin1/save_map')
-        result = call(node, save_client, SaveMap.Request(value=1), 20)
-        if not result.success:
-            raise RuntimeError(f'Odin rejected save_map: rc={result.rc}')
+        status_path.unlink(missing_ok=True)
+        triggered_via_service = False
+        if SaveMap is not None:
+            save_client = node.create_client(SaveMap, '/odin1/save_map')
+            if save_client.wait_for_service(timeout_sec=2.0):
+                result = call(node, save_client, SaveMap.Request(value=1), 20)
+                if not result.success:
+                    raise RuntimeError(f'Odin rejected save_map: rc={result.rc}')
+                triggered_via_service = True
+        if not triggered_via_service:
+            cmd_path = Path(args.command_file)
+            cmd_path.write_text('set save_map 1\n', encoding='utf-8')
+            print(f'Triggered Odin map save via {cmd_path}', flush=True)
         print('Odin accepted save request; waiting for SDK completion...', flush=True)
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:

@@ -11,10 +11,13 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('world', default_value='RMUL2026'),
+        DeclareLaunchArgument('world', default_value='',
+                              description='Initial world name; leave empty to auto-select the newest saved map'),
         DeclareLaunchArgument('map_dir', default_value=str(Path.home() / '.ros' / 'odin_maps')),
         DeclareLaunchArgument('grid_resolution', default_value='0.05'),
-        DeclareLaunchArgument('imu_to_base', default_value='-0.15 0 -0.39 0 0 3.141592653589793'),
+        DeclareLaunchArgument('imu_to_base', default_value='-0.12 0 -0.40 0 0 3.141592653589793'),
+        DeclareLaunchArgument('localization_mode', default_value='odin',
+                              description='odin (native .bin) or icp (external .pcd + Odin odom)'),
         DeclareLaunchArgument('bridge_address', default_value='0.0.0.0'),
         DeclareLaunchArgument('bridge_port', default_value='8765'),
         DeclareLaunchArgument('enable_chassis_output', default_value='true'),
@@ -29,6 +32,7 @@ def generate_launch_description():
                 'map_dir': LaunchConfiguration('map_dir'),
                 'grid_resolution': LaunchConfiguration('grid_resolution'),
                 'imu_to_base': LaunchConfiguration('imu_to_base'),
+                'localization_mode': LaunchConfiguration('localization_mode'),
                 'enable_chassis_output': ParameterValue(
                     LaunchConfiguration('enable_chassis_output'), value_type=bool),
                 'radar_pty': LaunchConfiguration('radar_pty'),
@@ -50,7 +54,7 @@ def generate_launch_description():
                 'address': LaunchConfiguration('bridge_address'),
                 'port': ParameterValue(LaunchConfiguration('bridge_port'), value_type=int),
                 'capabilities': ['clientPublish', 'connectionGraph'],
-                'client_topic_whitelist': ['^/odin_dashboard/command$', '^/goal_pose$'],
+                'client_topic_whitelist': ['^/odin_dashboard/command$', '^/goal_pose$', '^/initialpose$'],
                 'topic_whitelist': [
                     '^/odin_dashboard/.*$', '^/map$', '^/tf(_static)?$',
                     '^/(local|global)_costmap/.*$', '^/odin1/(odometry|cloud_raw|cloud_slam|path)$',

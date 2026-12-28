@@ -9,6 +9,7 @@ ROBOT_CONTROL_HEADER = 0xa3
 SCAN_CONTROL_VALID = 0x01
 STOP_GIMBAL_SCAN = 0x02
 SCAN_ENABLED = 0x04
+CHASSIS_FRAME_FLAG = 0x08
 ODIN_LOCALIZATION_SCAN = 0x20
 ODIN_AUTONOMY = 0x40
 ODIN_NAV_GIMBAL = 0x80
@@ -33,22 +34,27 @@ def crc16_x25(data):
     return crc & 0xffff
 
 
-def gimbal_scan_frame(yaw_rate_deg_s, navigation=False):
+def gimbal_scan_frame(yaw_rate_deg_s, navigation=False, chassis_frame=False):
     """A3 bridge control: yaw rate in deg/s; zero explicitly stops scanning."""
     if not math.isfinite(yaw_rate_deg_s) or abs(yaw_rate_deg_s) > GIMBAL_YAW_MAX_DEG_S:
         raise ValueError('gimbal yaw rate must be within +/-120 deg/s')
     flags = SCAN_CONTROL_VALID | ODIN_LOCALIZATION_SCAN | (SCAN_ENABLED | ODIN_AUTONOMY if yaw_rate_deg_s else STOP_GIMBAL_SCAN)
     if navigation and yaw_rate_deg_s:
         flags |= ODIN_NAV_GIMBAL
+    if chassis_frame:
+        flags |= CHASSIS_FRAME_FLAG
     payload = struct.pack('<BBfff', ROBOT_CONTROL_HEADER, flags,
                           0.0, yaw_rate_deg_s, float('nan'))
     return payload + struct.pack('<H', crc16_x25(payload))
 
 
-def odin_autonomy_frame(enabled=True):
+def odin_autonomy_frame(enabled=True, chassis_frame=False):
     """Keepalive for Odin Nav2 control without an RC transmitter."""
+    flags = (ODIN_AUTONOMY if enabled else 0)
+    if enabled and chassis_frame:
+        flags |= CHASSIS_FRAME_FLAG
     payload = struct.pack('<BBfff', ROBOT_CONTROL_HEADER,
-                          ODIN_AUTONOMY if enabled else 0,
+                          flags,
                           0.0, 0.0, float('nan'))
     return payload + struct.pack('<H', crc16_x25(payload))
 
@@ -58,22 +64,42 @@ def radar_frame(vx, vy, wz):
     return payload + bytes((crc8(payload),))
 
 
-def odin_navigation_frames(vx, vy, gimbal_yaw_deg_s):
-    """Route Nav2 yaw to the gimbal while keeping physical chassis yaw zero."""
-    control = (gimbal_scan_frame(gimbal_yaw_deg_s, navigation=True) if gimbal_yaw_deg_s != 0.0
-               else odin_autonomy_frame())
-    return control, radar_frame(vx, vy, 0.0)
+def odin_navigation_frames(vx, vy, gimbal_yaw_deg_s, chassis_wz=0.0, chassis_frame=False):
+    """Build A3 control + radar velocity frames for Nav2 autonomous driving.
+
+    In gimbal yaw mode (default), gimbal_yaw_deg_s drives the gimbal and chassis_wz is 0.
+    In chassis yaw mode, chassis_wz drives the swerve chassis rotation directly.
+    """
+    control = (gimbal_scan_frame(gimbal_yaw_deg_s, navigation=True, chassis_frame=chassis_frame)
+               if gimbal_yaw_deg_s != 0.0
+               else odin_autonomy_frame(True, chassis_frame=chassis_frame))
+    return control, radar_frame(vx, vy, chassis_wz)
 
 
-def normalized_velocity(vx, vy, wz, max_translation, max_rotation):
+def normalized_velocity(vx, vy, wz, max_translation, max_rotation,
+                        min_translation_norm=0.0, min_translation_input_mps=0.0):
     if not all(math.isfinite(value) for value in (vx, vy, wz)):
         raise ValueError('Nav2 velocity contains NaN or infinity')
     if max_translation <= 0 or max_rotation <= 0:
         raise ValueError('configured speed limits must be positive')
+    if not (0.0 <= min_translation_norm < 1.0) or min_translation_input_mps < 0.0:
+        raise ValueError('deadband lift parameters out of range')
     length = math.hypot(vx, vy)
-    if length > max_translation:
+    if length < min_translation_input_mps:
+        vx, vy, length = 0.0, 0.0, 0.0
+    elif length > max_translation:
         factor = max_translation / length
         vx *= factor
         vy *= factor
+        length = max_translation
+    vx_norm = vx / max_translation
+    vy_norm = vy / max_translation
+    norm_len = length / max_translation
+    # Lift small non-zero Nav2 translation requests above C-board vel_deadband (0.08)
+    # without altering heading or turning true-zero commands into creep.
+    if min_translation_norm > 0.0 and 0.0 < norm_len < min_translation_norm:
+        lift = min_translation_norm / norm_len
+        vx_norm *= lift
+        vy_norm *= lift
     wz = max(-max_rotation, min(max_rotation, wz))
-    return vx / max_translation, vy / max_translation, wz / max_rotation
+    return vx_norm, vy_norm, wz / max_rotation

@@ -20,10 +20,24 @@ const COMMAND_TOPIC = "/odin_dashboard/command";
 const GOAL_TOPIC = "/goal_pose";
 
 type Mode = "mapping" | "relocalization" | "nav";
+type LocalizationMode = "odin" | "icp";
+type WorldInfo = {
+  name: string;
+  odin_map_exists: boolean;
+  nav_map_exists: boolean;
+  pcd_map_exists: boolean;
+  updated_at: number;
+};
+type CommandPayload =
+  | { action: "select"; mode: Mode }
+  | { action: "select_localization"; localization_mode: LocalizationMode }
+  | { action: "select_world"; world: string }
+  | { action: "start" | "stop" | "save_map" | "cancel_goal" };
 type Status = {
   world: string;
   selected_mode: Mode;
   active_mode: Mode | null;
+  localization_mode?: LocalizationMode;
   phase: string;
   detail: string;
   odin_live: boolean;
@@ -33,6 +47,8 @@ type Status = {
   goal_state: string;
   odin_map_exists: boolean;
   nav_map_exists: boolean;
+  pcd_map_exists?: boolean;
+  available_worlds?: WorldInfo[];
 };
 type PoseStamped = { header: { frame_id: string }; pose: Pose };
 type Path = { header: { frame_id: string }; poses: PoseStamped[] };
@@ -51,9 +67,10 @@ type MapGesture = { pointerId: number; kind: "pan" | "goal"; start: Point2D; las
 type SplitGesture = { pointerId: number; startX: number; startWidth: number };
 
 const EMPTY_STATUS: Status = {
-  world: "—", selected_mode: "mapping", active_mode: null, phase: "disconnected",
+  world: "—", selected_mode: "mapping", active_mode: null, localization_mode: "odin", phase: "disconnected",
   detail: "Waiting for Odin dashboard data", odin_live: false, localized: false,
   nav_ready: false, saving: false, goal_state: "idle", odin_map_exists: false, nav_map_exists: false,
+  pcd_map_exists: false, available_worlds: [],
 };
 
 function makeGridImage(grid: Grid, kind: "map" | "costmap"): HTMLCanvasElement {
@@ -170,6 +187,7 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
   const [cloudAt, setCloudAt] = useState(0);
   const [cloudSize, setCloudSize] = useState({ width: 320, height: 240 });
   const [panelError, setPanelError] = useState("");
+  const [newWorldName, setNewWorldName] = useState("");
   const [renderDone, setRenderDone] = useState<(() => void)>();
   const [size, setSize] = useState({ width: 600, height: 520 });
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -183,7 +201,7 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
   const lastCloudDecodeAt = useRef(0);
 
   const online = now - lastStatusAt < 3000;
-  const map = savedMap;
+  const map = status.nav_map_exists ? savedMap : undefined;
   const mapFrame = map?.header.frame_id;
   const baseBitmap = useMemo(() => map ? makeGridImage(map, "map") : undefined, [map]);
   const globalBitmap = useMemo(() => globalCostmap ? makeGridImage(globalCostmap, "costmap") : undefined, [globalCostmap]);
@@ -269,6 +287,14 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
     setCloudPoints([]);
     setCloudAt(0);
   }, [status.active_mode]);
+  useEffect(() => {
+    setTarget(undefined);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setGlobalCostmap(undefined);
+    setLocalCostmap(undefined);
+    setPath(undefined);
+  }, [status.world]);
   useEffect(() => {
     const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
     return () => { window.clearInterval(timer); };
@@ -382,11 +408,21 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
     return () => { context.unadvertise?.(COMMAND_TOPIC); context.unadvertise?.(GOAL_TOPIC); };
   }, [context]);
 
-  const publishCommand = (action: string, mode?: Mode): void => {
+  const publishCommand = (payload: CommandPayload): void => {
     try {
-      context.publish?.(COMMAND_TOPIC, { data: JSON.stringify(mode ? { action, mode } : { action }) });
+      context.publish?.(COMMAND_TOPIC, { data: JSON.stringify(payload) });
       setPanelError("");
     } catch (error) { setPanelError(`Command failed: ${String(error)}`); }
+  };
+
+  const selectNewWorld = (): void => {
+    const trimmed = newWorldName.trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+      setPanelError("Map name must contain only letters, digits, _ or -");
+      return;
+    }
+    publishCommand({ action: "select_world", world: trimmed });
+    setNewWorldName("");
   };
 
   const publishGoal = (): void => {
@@ -513,6 +549,9 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
 
   const toggle = (key: keyof Layers): void => { setLayers((old) => ({ ...old, [key]: !old[key] })); };
   const actionDisabled = !online || !context.publish;
+  const worldSwitchDisabled = actionDisabled || Boolean(status.active_mode) || status.saving;
+  const availableWorlds = status.available_worlds ?? [];
+  const localizationMode: LocalizationMode = status.localization_mode === "icp" ? "icp" : "odin";
   const canSend = online && status.active_mode === "nav" && status.localized && status.nav_ready && Boolean(target);
 
   return <div className="odin-root">
@@ -573,18 +612,52 @@ function OdinDashboard({ context }: { context: PanelExtensionContext }): ReactEl
       </section>
       <aside className="odin-sidebar">
         <div className="odin-card">
+          <div className="odin-eyebrow">MAPS ON NUC</div><h2>Saved maps</h2>
+          <div className="odin-world-list">
+            {availableWorlds.length > 0 ? availableWorlds.map((item) =>
+              <button key={item.name} type="button"
+                      className={item.name === status.world ? "odin-world-item chosen" : "odin-world-item"}
+                      disabled={worldSwitchDisabled}
+                      onClick={() => { publishCommand({ action: "select_world", world: item.name }); }}>
+                <span className="odin-world-name">{item.name}</span>
+                <span className="odin-world-tags">
+                  {item.nav_map_exists && <span className="odin-tag ok">NAV2</span>}
+                  {item.odin_map_exists && <span className="odin-tag">BIN</span>}
+                  {item.pcd_map_exists && <span className="odin-tag">PCD</span>}
+                </span>
+              </button>) :
+              <div className="odin-world-empty">No saved maps found on NUC yet.</div>}
+          </div>
+          <div className="odin-world-new">
+            <input type="text" placeholder="New map name (for mapping)"
+                   value={newWorldName} disabled={worldSwitchDisabled}
+                   onChange={(event) => { setNewWorldName(event.target.value); }}
+                   onKeyDown={(event) => { if (event.key === "Enter") { selectNewWorld(); } }} />
+            <button type="button" disabled={worldSwitchDisabled || newWorldName.trim().length === 0}
+                    onClick={selectNewWorld}>New</button>
+          </div>
+        </div>
+        <div className="odin-card">
           <div className="odin-eyebrow">OPERATION</div><h2>Mode & controls</h2>
           <div className="odin-modes">
             {(["mapping", "relocalization", "nav"] as const).map((mode) =>
               <button key={mode} className={status.selected_mode === mode ? "chosen" : ""}
-                      disabled={actionDisabled} onClick={() => { publishCommand("select", mode); }}>{mode === "mapping" ? "Mapping" : mode === "relocalization" ? "Relocalize" : "Navigate"}</button>)}
+                      disabled={actionDisabled} onClick={() => { publishCommand({ action: "select", mode }); }}>{mode === "mapping" ? "Mapping" : mode === "relocalization" ? "Relocalize" : "Navigate"}</button>)}
           </div>
+          {status.selected_mode !== "mapping" && <div className="odin-loc-row">
+            {(["odin", "icp"] as const).map((loc) =>
+              <button key={loc} className={localizationMode === loc ? "chosen" : ""}
+                      disabled={worldSwitchDisabled}
+                      onClick={() => { publishCommand({ action: "select_localization", localization_mode: loc }); }}>
+                {loc === "odin" ? "Odin (.bin)" : "ICP (.pcd)"}
+              </button>)}
+          </div>}
           <div className="odin-action-row">
-            <button className="odin-primary" disabled={actionDisabled || Boolean(status.active_mode)} onClick={() => { publishCommand("start"); }}>▶ Start</button>
-            <button className="odin-secondary" disabled={actionDisabled || !status.active_mode || status.saving || status.phase === "stopping"} onClick={() => { publishCommand("stop"); }}>■ Stop</button>
+            <button className="odin-primary" disabled={actionDisabled || Boolean(status.active_mode)} onClick={() => { publishCommand({ action: "start" }); }}>▶ Start</button>
+            <button className="odin-secondary" disabled={actionDisabled || !status.active_mode || status.saving || status.phase === "stopping"} onClick={() => { publishCommand({ action: "stop" }); }}>■ Stop</button>
           </div>
-          {status.active_mode === "mapping" && <button className="odin-wide" disabled={actionDisabled || status.saving || status.phase !== "mapping" || !status.odin_live} onClick={() => { publishCommand("save_map"); }}>{status.saving ? "Saving map…" : "Save Odin + Nav2 maps"}</button>}
-          {status.active_mode === "nav" && <button className="odin-wide" disabled={actionDisabled || status.goal_state !== "active"} onClick={() => { publishCommand("cancel_goal"); }}>Cancel navigation goal</button>}
+          {status.active_mode === "mapping" && <button className="odin-wide" disabled={actionDisabled || status.saving || status.phase !== "mapping" || !status.odin_live} onClick={() => { publishCommand({ action: "save_map" }); }}>{status.saving ? "Saving map…" : "Save Odin + Nav2 maps"}</button>}
+          {status.active_mode === "nav" && <button className="odin-wide" disabled={actionDisabled || status.goal_state !== "active"} onClick={() => { publishCommand({ action: "cancel_goal" }); }}>Cancel navigation goal</button>}
         </div>
         <div className="odin-card">
           <div className="odin-eyebrow">SYSTEM STATUS</div><h2>{status.phase.replace(/_/g, " ")}</h2>
@@ -616,7 +689,7 @@ const styles = `
 .odin-map-box{position:relative;min-height:160px;flex:1;background-color:#e9edf1;background-image:linear-gradient(#ffffff65 1px,transparent 1px),linear-gradient(90deg,#ffffff65 1px,transparent 1px);background-size:24px 24px;overflow:hidden}.odin-map-box canvas{width:100%;height:100%;display:block;cursor:grab;touch-action:none}.odin-map-box canvas.panning{cursor:grabbing}.odin-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#6a7e91;gap:3px}.odin-empty strong{color:#31475a;font-size:16px}.odin-zoom{position:absolute;right:10px;bottom:10px;display:flex;gap:3px}.odin-zoom button{border:1px solid #ccd8e1;border-radius:5px;background:#fff;color:#28465c;padding:5px 9px;cursor:pointer;box-shadow:0 2px 5px #0002}.odin-map-scale{position:absolute;left:10px;bottom:11px;background:#ffffffda;border-radius:4px;padding:4px 7px;color:#526b7d;font-size:10px}
 .odin-sensors{min-height:0;display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:12px}.odin-sensor-card{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid #d6e1e9;border-radius:10px;overflow:hidden;background:white;box-shadow:0 2px 8px #1634540d}.odin-sensor-title{height:36px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:7px;padding:0 10px;color:#23445b}.odin-sensor-title strong{white-space:nowrap;font-size:11px}.odin-sensor-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#778b9e;font-size:9px}.odin-sensor-body{position:relative;min-height:0;flex:1;background:#0c1d2d}.odin-sensor-body img,.odin-sensor-body canvas{display:block;width:100%;height:100%;object-fit:contain}.odin-sensor-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:8px;background:#0c1d2dcc;color:#c4d5e1;font-size:11px}
 .odin-goalbar{min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 13px;border-top:1px solid #e5ebf0}.odin-goalbar strong{font-size:12px}.odin-goalbar small{display:block;color:#6e8193;font-size:10px;margin-top:3px}.odin-root button{font-family:inherit}.odin-primary{border:0;border-radius:7px;background:#157b81;color:white;font-weight:700;padding:9px 13px;cursor:pointer}.odin-primary:hover:not(:disabled){background:#0b666e}.odin-root button:disabled{opacity:.42;cursor:not-allowed}
-.odin-sidebar{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px}.odin-card{border:1px solid #dbe3ea;border-radius:10px;padding:14px;background:#fff;box-shadow:0 2px 8px #1634540d}.odin-card h2{font-size:17px;margin:0 0 13px;text-transform:capitalize}.odin-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:10px}.odin-modes button{border:1px solid #d5dfe7;background:#f8fafb;color:#466073;border-radius:6px;padding:8px 2px;font-size:10px;font-weight:700;cursor:pointer}.odin-modes button.chosen{border-color:#1a9999;background:#e8f7f5;color:#117878}.odin-action-row{display:grid;grid-template-columns:1fr 1fr;gap:7px}.odin-secondary{border:1px solid #d5a7a4;color:#a53c36;background:#fff;border-radius:7px;padding:8px 10px;font-weight:700;cursor:pointer}.odin-wide{width:100%;border:1px solid #a7c7ce;background:#f1f9fa;color:#176d74;border-radius:7px;margin-top:8px;padding:9px;font-weight:700;cursor:pointer}
+.odin-sidebar{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px}.odin-card{border:1px solid #dbe3ea;border-radius:10px;padding:14px;background:#fff;box-shadow:0 2px 8px #1634540d}.odin-card h2{font-size:17px;margin:0 0 13px;text-transform:capitalize}.odin-world-list{display:flex;flex-direction:column;gap:5px;max-height:150px;overflow:auto;margin-bottom:8px}.odin-world-item{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid #d5dfe7;background:#f8fafb;color:#274458;border-radius:6px;padding:7px 8px;font-size:11px;font-weight:600;cursor:pointer;text-align:left}.odin-world-item.chosen{border-color:#1a9999;background:#e8f7f5;color:#117878}.odin-world-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.odin-world-tags{display:flex;gap:3px;flex:none}.odin-tag{font-size:9px;font-weight:700;padding:1px 4px;border-radius:3px;background:#e5edf3;color:#4a6375}.odin-tag.ok{background:#d7f2e7;color:#127452}.odin-world-empty{font-size:11px;color:#6e8193;padding:6px 2px}.odin-world-new{display:flex;gap:5px}.odin-world-new input{flex:1;min-width:0;border:1px solid #cbd8e3;border-radius:6px;padding:6px 8px;font-size:11px;color:#142338;background:#fff}.odin-world-new button{border:1px solid #a7c7ce;background:#f1f9fa;color:#176d74;border-radius:6px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer}.odin-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:10px}.odin-modes button,.odin-loc-row button{border:1px solid #d5dfe7;background:#f8fafb;color:#466073;border-radius:6px;padding:8px 2px;font-size:10px;font-weight:700;cursor:pointer}.odin-modes button.chosen,.odin-loc-row button.chosen{border-color:#1a9999;background:#e8f7f5;color:#117878}.odin-loc-row{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px}.odin-action-row{display:grid;grid-template-columns:1fr 1fr;gap:7px}.odin-secondary{border:1px solid #d5a7a4;color:#a53c36;background:#fff;border-radius:7px;padding:8px 10px;font-weight:700;cursor:pointer}.odin-wide{width:100%;border:1px solid #a7c7ce;background:#f1f9fa;color:#176d74;border-radius:7px;margin-top:8px;padding:9px;font-weight:700;cursor:pointer}
 .odin-status-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}.odin-badge{display:flex;align-items:center;gap:7px;padding:7px 5px;background:#f7f9fa;border-radius:5px;color:#43596c;font-size:10px}.odin-detail{margin-top:12px;padding:9px;border-left:3px solid #31aca9;background:#f1f8f8;color:#315467;font-size:11px;overflow-wrap:anywhere}.odin-error{margin-top:7px;color:#b33d37;background:#fff1f0;padding:7px;border-radius:5px;font-size:11px;overflow-wrap:anywhere}.odin-help p{font-size:11px;color:#5a7184;margin:8px 0 0}.odin-help b{color:#183b56}
 @media(max-width:950px){.odin-content{grid-template-columns:1fr;overflow:auto}.odin-splitter{display:none}.odin-sensors{min-height:220px;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:220px}.odin-map-section{min-height:540px}.odin-sidebar{overflow:visible;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.odin-help{grid-column:1/-1}}@media(max-width:570px){.odin-sidebar{grid-template-columns:1fr}.odin-help{grid-column:auto}.odin-map-toolbar{align-items:flex-start;flex-direction:column}.odin-map-section{min-height:680px}.odin-sensors{grid-template-columns:1fr;grid-template-rows:repeat(2,190px)}}
 `;

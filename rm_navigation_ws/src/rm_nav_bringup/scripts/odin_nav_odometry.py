@@ -96,7 +96,8 @@ def adapt_odom(source, mount):
 class OdinNavOdometry(Node):
     def __init__(self):
         super().__init__('odin_nav_odometry')
-        self.declare_parameter('imu_to_base', [-0.15, 0.0, -0.39, 0.0, 0.0, math.pi])
+        # Odin1 mounted 0.12 m behind base_link center, 0.40 m high, facing straight backward (yaw=pi).
+        self.declare_parameter('imu_to_base', [-0.12, 0.0, -0.40, 0.0, 0.0, math.pi])
         self.mount = tuple(float(v) for v in self.get_parameter('imu_to_base').value)
         if len(self.mount) != 6 or not all(math.isfinite(v) for v in self.mount):
             raise ValueError('imu_to_base must contain six finite numbers')

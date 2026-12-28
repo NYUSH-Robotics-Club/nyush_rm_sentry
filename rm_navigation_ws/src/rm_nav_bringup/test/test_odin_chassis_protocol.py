@@ -68,5 +68,22 @@ class ChassisProtocolTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<4f', stopped[2:18]), (0.0, 0.0, 0.0, 0.0))
 
 
+    def test_deadband_lift_preserves_heading_and_zero(self):
+        # 0.06 m/s at max 1.50 m/s is 0.04 norm (< C-board 0.08 deadband) -> lifted to 0.09
+        x, y, wz = normalized_velocity(
+            0.06, 0.08, 0.0, 1.50, 2.0,
+            min_translation_norm=0.09, min_translation_input_mps=0.02,
+        )
+        self.assertAlmostEqual(math.hypot(x, y), 0.09)
+        self.assertAlmostEqual(x / y, 0.06 / 0.08)
+        self.assertAlmostEqual(wz, 0.0)
+        # Below input threshold stays exact zero (no creep)
+        x0, y0, _ = normalized_velocity(
+            0.01, 0.0, 0.0, 1.50, 2.0,
+            min_translation_norm=0.09, min_translation_input_mps=0.02,
+        )
+        self.assertEqual((x0, y0), (0.0, 0.0))
+
+
 if __name__ == '__main__':
     unittest.main()

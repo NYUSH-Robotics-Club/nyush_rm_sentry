@@ -31,33 +31,43 @@ except ImportError:  # Dashboard still supports mapping and localization without
 MAP_QOS = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=ReliabilityPolicy.RELIABLE)
 MODES = ('mapping', 'relocalization', 'nav')
+LOCALIZATION_MODES = ('odin', 'icp')
 
 
 class OdinFoxgloveControl(Node):
     def __init__(self):
         super().__init__('odin_foxglove_control')
-        self.declare_parameter('world', 'RMUL2026')
+        self.declare_parameter('world', '')
         self.declare_parameter('map_dir', str(Path.home() / '.ros' / 'odin_maps'))
         self.declare_parameter('grid_resolution', 0.05)
-        self.declare_parameter('imu_to_base', '-0.15 0 -0.39 0 0 3.141592653589793')
+        self.declare_parameter('imu_to_base', '-0.12 0 -0.40 0 0 3.141592653589793')
+        self.declare_parameter('localization_mode', 'odin')
         self.declare_parameter('enable_chassis_output', True)
         self.declare_parameter('radar_pty', '/tmp/nyush-rm-sentry-radar')
         self.declare_parameter('localization_scan_enabled', True)
         self.declare_parameter('localization_scan_rate_deg_s', 60.0)
         self.declare_parameter('localization_scan_max_duration_sec', 0.0)
-        self.world = str(self.get_parameter('world').value)
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', self.world):
-            raise ValueError('world must contain only letters, digits, _ or -')
         self.map_root = Path(self.get_parameter('map_dir').value).expanduser().resolve()
+        requested_world = str(self.get_parameter('world').value).strip()
+        if requested_world:
+            if not re.fullmatch(r'[A-Za-z0-9_-]+', requested_world):
+                raise ValueError('world must contain only letters, digits, _ or -')
+            self.world = requested_world
+        else:
+            existing = self._list_available_worlds()
+            self.world = existing[0]['name'] if existing else 'RMUL2026'
         self.world_dir = self.map_root / self.world
         self.mount = str(self.get_parameter('imu_to_base').value)
+        self.localization_mode = str(self.get_parameter('localization_mode').value)
+        if self.localization_mode not in LOCALIZATION_MODES:
+            raise ValueError('localization_mode must be odin or icp')
         self.grid_resolution = float(self.get_parameter('grid_resolution').value)
         self.enable_chassis_output = bool(self.get_parameter('enable_chassis_output').value)
         self.radar_pty = str(self.get_parameter('radar_pty').value)
         self.localization_scan_enabled = bool(self.get_parameter('localization_scan_enabled').value)
         self.localization_scan_rate = float(self.get_parameter('localization_scan_rate_deg_s').value)
         self.localization_scan_max_duration = float(self.get_parameter('localization_scan_max_duration_sec').value)
-        self.selected_mode = 'mapping'
+        self.selected_mode = 'nav' if (self.world_dir / f'{self.world}.yaml').is_file() else 'mapping'
         self.active_mode = None
         self.process = None
         self.process_log = None
@@ -88,6 +98,63 @@ class OdinFoxgloveControl(Node):
         self.create_timer(0.1, self._publish_pose)
         self.refresh_saved_map()
         self.get_logger().info('Odin Foxglove control ready for world %s' % self.world)
+
+    def _list_available_worlds(self):
+        worlds = []
+        if not self.map_root.is_dir():
+            return worlds
+        try:
+            entries = list(self.map_root.iterdir())
+        except OSError:
+            return worlds
+        for entry in entries:
+            if not entry.is_dir() or not re.fullmatch(r'[A-Za-z0-9_-]+', entry.name):
+                continue
+            name = entry.name
+            bin_path = entry / f'{name}.bin'
+            yaml_path = entry / f'{name}.yaml'
+            pcd_path = entry / f'{name}.pcd'
+            odin_exists = bin_path.is_file()
+            nav_exists = yaml_path.is_file()
+            pcd_exists = pcd_path.is_file()
+            if not (odin_exists or nav_exists or pcd_exists):
+                continue
+            mtimes = []
+            for p in (bin_path, yaml_path, pcd_path):
+                if p.is_file():
+                    try:
+                        mtimes.append(p.stat().st_mtime)
+                    except OSError:
+                        pass
+            worlds.append({
+                'name': name,
+                'odin_map_exists': odin_exists,
+                'nav_map_exists': nav_exists,
+                'pcd_map_exists': pcd_exists,
+                'updated_at': int(max(mtimes)) if mtimes else 0,
+            })
+        worlds.sort(key=lambda item: (-item['updated_at'], item['name']))
+        return worlds
+
+    def select_world(self, world):
+        if self.process is not None or self.save_process is not None:
+            raise ValueError('Stop the active mode before switching maps')
+        if not isinstance(world, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', world):
+            raise ValueError('world must contain only letters, digits, _ or -')
+        self.world = world
+        self.world_dir = self.map_root / self.world
+        self.saved_map_mtime = None
+        self.map_msg = None
+        has_nav = (self.world_dir / f'{self.world}.yaml').is_file()
+        has_odin = (self.world_dir / f'{self.world}.bin').is_file()
+        has_pcd = (self.world_dir / f'{self.world}.pcd').is_file()
+        if has_nav and (has_odin or has_pcd):
+            if self.selected_mode == 'mapping':
+                self.selected_mode = 'nav'
+        elif not (has_odin or has_pcd):
+            self.selected_mode = 'mapping'
+        self.refresh_saved_map()
+        self._set_detail(f'Selected map: {self.world}')
 
     def refresh_saved_map(self):
         yaml_path = self.world_dir / f'{self.world}.yaml'
@@ -154,6 +221,14 @@ class OdinFoxgloveControl(Node):
                     raise ValueError('mode must be mapping, relocalization, or nav')
                 self.selected_mode = mode
                 self._set_detail(f'Selected {mode}; press Start')
+            elif action == 'select_localization':
+                loc_mode = command.get('localization_mode')
+                if loc_mode not in LOCALIZATION_MODES:
+                    raise ValueError('localization_mode must be odin or icp')
+                self.localization_mode = loc_mode
+                self._set_detail(f'Selected localization mode: {loc_mode}')
+            elif action == 'select_world':
+                self.select_world(command.get('world'))
             elif action == 'start':
                 self.start_mode()
             elif action == 'stop':
@@ -172,18 +247,22 @@ class OdinFoxgloveControl(Node):
         if self.process is not None or self.save_process is not None:
             raise ValueError('Stop the active mode before starting another')
         native_map = self.world_dir / f'{self.world}.bin'
+        pcd_map = self.world_dir / f'{self.world}.pcd'
         grid_map = self.world_dir / f'{self.world}.yaml'
         if self.selected_mode == 'mapping' and native_map.exists():
             raise ValueError(f'{native_map} already exists; choose a new world to avoid overwriting it')
-        if self.selected_mode != 'mapping' and not native_map.is_file():
+        if self.selected_mode != 'mapping' and self.localization_mode == 'odin' and not native_map.is_file():
             raise ValueError(f'Odin map missing: {native_map}')
+        if self.selected_mode != 'mapping' and self.localization_mode == 'icp' and not pcd_map.is_file():
+            raise ValueError(f'ICP PCD map missing: {pcd_map}')
         if self.selected_mode == 'nav' and not grid_map.is_file():
             raise ValueError(f'Nav2 map missing: {grid_map}')
         self.world_dir.mkdir(parents=True, exist_ok=True)
         self.process_log = open(self.world_dir / 'foxglove_mode.log', 'a', encoding='utf-8')
         self.mode_log_start = self.process_log.tell()
         cmd = ['ros2', 'launch', 'rm_nav_bringup', 'bringup_odin.launch.py',
-               f'mode:={self.selected_mode}', f'world:={self.world}',
+               f'mode:={self.selected_mode}', f'localization_mode:={self.localization_mode}',
+               f'world:={self.world}',
                f'map_dir:={self.map_root}', f'imu_to_base:={self.mount}', 'nav_rviz:=false']
         if self.selected_mode in ('relocalization', 'nav'):
             cmd.extend((f'radar_pty:={self.radar_pty}',
@@ -437,6 +516,7 @@ class OdinFoxgloveControl(Node):
             'world': self.world,
             'selected_mode': self.selected_mode,
             'active_mode': self.active_mode,
+            'localization_mode': self.localization_mode,
             'phase': self.phase,
             'detail': self.detail,
             'odin_live': time.monotonic() - self.last_odom < 3.0,
@@ -449,6 +529,7 @@ class OdinFoxgloveControl(Node):
             'nav_map_exists': (self.world_dir / f'{self.world}.yaml').is_file(),
             'pcd_map_exists': (self.world_dir / f'{self.world}.pcd').is_file(),
             'pcd_map_path': str(self.world_dir / f'{self.world}.pcd'),
+            'available_worlds': self._list_available_worlds(),
         }
         self.status_pub.publish(String(data=json.dumps(status, ensure_ascii=False)))
 
