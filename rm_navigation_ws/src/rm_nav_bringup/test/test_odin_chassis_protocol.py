@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from odin_chassis_protocol import (  # noqa: E402
     crc8, crc16_x25, gimbal_scan_frame, normalized_velocity,
     odin_autonomy_frame, odin_navigation_frames, radar_frame,
+    turret_heading_rate_deg_s,
 )
 
 
@@ -83,6 +84,18 @@ class ChassisProtocolTest(unittest.TestCase):
             min_translation_norm=0.09, min_translation_input_mps=0.02,
         )
         self.assertEqual((x0, y0), (0.0, 0.0))
+
+    def test_turret_heading_accounts_for_minor_yaw_and_wraps_pi(self):
+        # Base at 0 rad, minor yaw already at +0.2 rad -> turret at +0.2 rad, target +0.2 rad -> 0 deg/s
+        self.assertEqual(turret_heading_rate_deg_s(0.2, 0.0, 0.2), 0.0)
+        # Base at 0 rad, minor yaw +0.1 rad -> turret at +0.1 rad, target +0.3 rad -> error +0.2 rad (CCW+)
+        rate = turret_heading_rate_deg_s(0.3, 0.0, 0.1, kp=2.0, deadband_rad=0.02, max_rate_deg_s=70.0)
+        self.assertAlmostEqual(rate, math.degrees(0.4), places=5)
+        # Wrap across +/-pi: base +3.0 rad, minor +0.05 rad -> turret +3.05 rad, target -3.05 rad -> shortest path is +0.183 rad CCW
+        rate_wrap = turret_heading_rate_deg_s(-3.05, 3.0, 0.05, kp=2.0, deadband_rad=0.02, max_rate_deg_s=70.0)
+        self.assertGreater(rate_wrap, 0.0)
+        # Clamping at max_rate_deg_s
+        self.assertEqual(turret_heading_rate_deg_s(math.pi, 0.0, 0.0, kp=2.0, max_rate_deg_s=60.0), 60.0)
 
 
 if __name__ == '__main__':

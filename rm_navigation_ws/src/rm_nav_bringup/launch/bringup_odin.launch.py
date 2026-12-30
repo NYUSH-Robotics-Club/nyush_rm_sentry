@@ -29,6 +29,11 @@ def _bringup(context, *unused_args, **unused_kwargs):
     if loc_mode not in ('odin', 'icp'):
         raise RuntimeError('localization_mode must be odin or icp')
 
+    robot_profile = _value(context, 'robot_profile')
+    if robot_profile not in ('single_yaw', 'sentry_swerve_dual_yaw'):
+        raise RuntimeError('robot_profile must be single_yaw or sentry_swerve_dual_yaw')
+    is_dual_yaw = (robot_profile == 'sentry_swerve_dual_yaw')
+
     world = _value(context, 'world')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', world):
         raise RuntimeError('world must contain only letters, digits, _ or -')
@@ -152,7 +157,8 @@ def _bringup(context, *unused_args, **unused_kwargs):
 
     navigation_dir = Path(get_package_share_directory('rm_navigation')) / 'launch'
     bringup_share = Path(get_package_share_directory('rm_nav_bringup'))
-    nav_params = str(bringup_share / 'config' / 'reality' / 'nav2_params_odin.yaml')
+    nav_params_file = 'nav2_params_odin_dual_yaw.yaml' if is_dual_yaw else 'nav2_params_odin.yaml'
+    nav_params = str(bringup_share / 'config' / 'reality' / nav_params_file)
     map_ready_check = Node(
         package='rm_nav_bringup', executable='wait_odin_map.py',
         name='wait_odin_map', output='screen',
@@ -184,7 +190,7 @@ def _bringup(context, *unused_args, **unused_kwargs):
         ),
         Node(
             package='fake_vel_transform', executable='fake_vel_transform_node',
-            output='screen', parameters=[{'forward_nav_wz': True}],
+            output='screen', parameters=[{'forward_nav_wz': not is_dual_yaw}],
         ),
         Node(
             package='rm_nav_bringup', executable='odin_chassis_sender.py',
@@ -198,6 +204,7 @@ def _bringup(context, *unused_args, **unused_kwargs):
                     LaunchConfiguration('chassis_max_rotation_radps'), value_type=float),
                 'drive_frame': LaunchConfiguration('chassis_drive_frame'),
                 'yaw_mode': LaunchConfiguration('chassis_yaw_mode'),
+                'heading_control_mode': 'turret' if is_dual_yaw else 'nav2',
             }],
         ),
     ]
@@ -227,6 +234,8 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', description='mapping, relocalization, or nav'),
         DeclareLaunchArgument('localization_mode', default_value='odin',
                               description='odin (native .bin relocalization) or icp (external .pcd ICP + Odin odom)'),
+        DeclareLaunchArgument('robot_profile', default_value='single_yaw',
+                              description='single_yaw (Nav2 wz) or sentry_swerve_dual_yaw (decoupled minor-yaw turret heading)'),
         DeclareLaunchArgument('world', default_value='RMUL2026'),
         DeclareLaunchArgument('map_dir', default_value=str(Path.home() / '.ros' / 'odin_maps')),
         DeclareLaunchArgument('odin_map', default_value='', description='Optional Odin .bin map override'),

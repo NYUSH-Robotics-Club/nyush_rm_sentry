@@ -103,3 +103,24 @@ def normalized_velocity(vx, vy, wz, max_translation, max_rotation,
         vy_norm *= lift
     wz = max(-max_rotation, min(max_rotation, wz))
     return vx_norm, vy_norm, wz / max_rotation
+
+
+def wrap_pi(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def turret_heading_rate_deg_s(target_yaw, base_yaw, minor_yaw,
+                              kp=2.0, deadband_rad=0.025, max_rate_deg_s=70.0):
+    """Compute gimbal yaw rate (deg/s) to align turret (base_yaw + minor_yaw) with target_yaw."""
+    if not all(math.isfinite(v) for v in (
+            target_yaw, base_yaw, minor_yaw, kp, deadband_rad, max_rate_deg_s)):
+        raise ValueError('turret heading inputs must be finite')
+    if kp <= 0.0 or deadband_rad < 0.0 or max_rate_deg_s <= 0.0:
+        raise ValueError('turret heading control parameters must be positive')
+    turret_yaw = wrap_pi(base_yaw + minor_yaw)
+    error = wrap_pi(target_yaw - turret_yaw)
+    if abs(error) < deadband_rad:
+        return 0.0
+    rate = math.degrees(kp * error)
+    limit = min(max_rate_deg_s, GIMBAL_YAW_MAX_DEG_S)
+    return max(-limit, min(limit, rate))

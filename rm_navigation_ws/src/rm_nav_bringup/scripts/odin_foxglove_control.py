@@ -32,6 +32,7 @@ MAP_QOS = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                      reliability=ReliabilityPolicy.RELIABLE)
 MODES = ('mapping', 'relocalization', 'nav')
 LOCALIZATION_MODES = ('odin', 'icp')
+ROBOT_PROFILES = ('single_yaw', 'sentry_swerve_dual_yaw')
 
 
 class OdinFoxgloveControl(Node):
@@ -42,6 +43,7 @@ class OdinFoxgloveControl(Node):
         self.declare_parameter('grid_resolution', 0.05)
         self.declare_parameter('imu_to_base', '-0.12 0 -0.40 0 0 3.141592653589793')
         self.declare_parameter('localization_mode', 'odin')
+        self.declare_parameter('robot_profile', 'single_yaw')
         self.declare_parameter('enable_chassis_output', True)
         self.declare_parameter('radar_pty', '/tmp/nyush-rm-sentry-radar')
         self.declare_parameter('localization_scan_enabled', True)
@@ -61,6 +63,9 @@ class OdinFoxgloveControl(Node):
         self.localization_mode = str(self.get_parameter('localization_mode').value)
         if self.localization_mode not in LOCALIZATION_MODES:
             raise ValueError('localization_mode must be odin or icp')
+        self.robot_profile = str(self.get_parameter('robot_profile').value)
+        if self.robot_profile not in ROBOT_PROFILES:
+            raise ValueError('robot_profile must be single_yaw or sentry_swerve_dual_yaw')
         self.grid_resolution = float(self.get_parameter('grid_resolution').value)
         self.enable_chassis_output = bool(self.get_parameter('enable_chassis_output').value)
         self.radar_pty = str(self.get_parameter('radar_pty').value)
@@ -262,6 +267,7 @@ class OdinFoxgloveControl(Node):
         self.mode_log_start = self.process_log.tell()
         cmd = ['ros2', 'launch', 'rm_nav_bringup', 'bringup_odin.launch.py',
                f'mode:={self.selected_mode}', f'localization_mode:={self.localization_mode}',
+               f'robot_profile:={self.robot_profile}',
                f'world:={self.world}',
                f'map_dir:={self.map_root}', f'imu_to_base:={self.mount}', 'nav_rviz:=false']
         if self.selected_mode in ('relocalization', 'nav'):
@@ -427,10 +433,19 @@ class OdinFoxgloveControl(Node):
 
     def _publish_pose(self):
         frame = 'odom' if self.active_mode == 'mapping' else 'map'
-        child = 'imu' if self.active_mode == 'mapping' else 'base_link'
-        try:
-            transform = self.buffer.lookup_transform(frame, child, Time())
-        except TransformException:
+        children = ('imu',) if self.active_mode == 'mapping' else (
+            ('turret_link', 'base_link')
+            if self.robot_profile == 'sentry_swerve_dual_yaw'
+            else ('base_link',)
+        )
+        transform = None
+        for child in children:
+            try:
+                transform = self.buffer.lookup_transform(frame, child, Time())
+                break
+            except TransformException:
+                continue
+        if transform is None:
             return
         pose = PoseStamped()
         pose.header = transform.header
@@ -517,6 +532,7 @@ class OdinFoxgloveControl(Node):
             'selected_mode': self.selected_mode,
             'active_mode': self.active_mode,
             'localization_mode': self.localization_mode,
+            'robot_profile': self.robot_profile,
             'phase': self.phase,
             'detail': self.detail,
             'odin_live': time.monotonic() - self.last_odom < 3.0,

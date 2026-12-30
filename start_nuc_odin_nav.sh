@@ -13,6 +13,7 @@ WS_DIR="${SCRIPT_DIR}/rm_navigation_ws"
 MAP_DIR="${ODIN_MAP_DIR:-${HOME}/.ros/odin_maps}"
 IMU_TO_BASE="${ODIN_IMU_TO_BASE:--0.12 0 -0.40 0 0 3.141592653589793}"
 RADAR_PTY="${SENTRY_RADAR_PTY:-/tmp/nyush-rm-sentry-radar}"
+ROBOT_PROFILE="${ODIN_ROBOT_PROFILE:-sentry_swerve_dual_yaw}"
 
 export PATH="${HOME}/.local/bin:${PATH}"
 # Strip Hikvision MVS lib paths whose bundled old libusb-1.0.so.0 breaks Odin1 host_sdk_sample.
@@ -46,7 +47,7 @@ case "${CMD}" in
     ;;
   nav)
     exec ros2 launch rm_nav_bringup bringup_odin.launch.py \
-      mode:=nav localization_mode:="${LOC_MODE}" world:="${WORLD}" \
+      mode:=nav localization_mode:="${LOC_MODE}" robot_profile:="${ROBOT_PROFILE}" world:="${WORLD}" \
       map_dir:="${MAP_DIR}" imu_to_base:="${IMU_TO_BASE}" radar_pty:="${RADAR_PTY}" \
       enable_chassis_output:="${ENABLE_CHASSIS_OUTPUT:-true}"
     ;;
@@ -59,6 +60,7 @@ case "${CMD}" in
     fi
     FG_ARGS=(
       localization_mode:="${FG_LOC}"
+      robot_profile:="${ROBOT_PROFILE}"
       map_dir:="${MAP_DIR}"
       imu_to_base:="${IMU_TO_BASE}"
       radar_pty:="${RADAR_PTY}"

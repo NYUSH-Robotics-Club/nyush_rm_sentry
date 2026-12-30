@@ -12,14 +12,21 @@ import os
 import time
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
 from rclpy.node import Node
-from std_msgs.msg import String
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from std_msgs.msg import Float32, String
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
 from odin_chassis_protocol import (
     GIMBAL_YAW_MAX_DEG_S, gimbal_scan_frame, normalized_velocity, odin_autonomy_frame,
-    odin_navigation_frames, radar_frame,
+    odin_navigation_frames, radar_frame, turret_heading_rate_deg_s,
 )
+
+
+def _quat_yaw(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
 class OdinChassisSender(Node):
@@ -35,6 +42,13 @@ class OdinChassisSender(Node):
         self.declare_parameter('rate_hz', 20.0)
         self.declare_parameter('drive_frame', 'gimbal')
         self.declare_parameter('yaw_mode', 'gimbal')
+        self.declare_parameter('heading_control_mode', 'nav2')
+        self.declare_parameter('minor_yaw_topic', '/sentry/minor_yaw_rad')
+        self.declare_parameter('goal_topic', '/goal_pose')
+        self.declare_parameter('heading_kp', 2.0)
+        self.declare_parameter('heading_deadband_rad', 0.025)
+        self.declare_parameter('heading_max_rate_deg_s', 70.0)
+        self.declare_parameter('minor_yaw_timeout_sec', 0.5)
         self.input_topic = str(self.get_parameter('input_topic').value)
         self.radar_pty = str(self.get_parameter('radar_pty').value)
         self.max_translation = float(self.get_parameter('max_translation_mps').value)
@@ -45,10 +59,19 @@ class OdinChassisSender(Node):
         rate = float(self.get_parameter('rate_hz').value)
         self.drive_frame = str(self.get_parameter('drive_frame').value)
         self.yaw_mode = str(self.get_parameter('yaw_mode').value)
+        self.heading_control_mode = str(self.get_parameter('heading_control_mode').value)
+        self.minor_yaw_topic = str(self.get_parameter('minor_yaw_topic').value)
+        self.goal_topic = str(self.get_parameter('goal_topic').value)
+        self.heading_kp = float(self.get_parameter('heading_kp').value)
+        self.heading_deadband_rad = float(self.get_parameter('heading_deadband_rad').value)
+        self.heading_max_rate_deg_s = float(self.get_parameter('heading_max_rate_deg_s').value)
+        self.minor_yaw_timeout_sec = float(self.get_parameter('minor_yaw_timeout_sec').value)
         if self.drive_frame not in ('gimbal', 'chassis'):
             raise ValueError('drive_frame must be gimbal or chassis')
         if self.yaw_mode not in ('gimbal', 'chassis'):
             raise ValueError('yaw_mode must be gimbal or chassis')
+        if self.heading_control_mode not in ('nav2', 'turret'):
+            raise ValueError('heading_control_mode must be nav2 or turret')
         if not all(math.isfinite(value) for value in
                    (self.max_translation, self.max_rotation, self.timeout, rate)):
             raise ValueError('speed, timeout and rate parameters must be finite')
@@ -60,16 +83,54 @@ class OdinChassisSender(Node):
         # (vx_norm, vy_norm, gimbal_yaw_deg_s, chassis_wz_norm)
         self.last_cmd = (0.0, 0.0, 0.0, 0.0)
         self.last_cmd_at = None
+        self.minor_yaw_rad = 0.0
+        self.minor_yaw_at = 0.0
+        self.target_yaw = None
+        self.tf_buffer = None
+        self.tf_listener = None
+        self.tf_broadcaster = None
         self.fd = None
         self.last_error_at = 0.0
         self.last_status_at = 0.0
         self.status_pub = self.create_publisher(String, '/odin_dashboard/chassis_link', 10)
         self.create_subscription(Twist, self.input_topic, self.on_velocity, 10)
+        if self.heading_control_mode == 'turret':
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.tf_broadcaster = TransformBroadcaster(self)
+            self.create_subscription(Float32, self.minor_yaw_topic, self.on_minor_yaw, 10)
+            self.create_subscription(PoseStamped, self.goal_topic, self.on_goal, 10)
+            status_qos = QoSProfile(
+                depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                reliability=ReliabilityPolicy.RELIABLE)
+            self.create_subscription(
+                String, '/odin_dashboard/status', self.on_dashboard_status, status_qos)
         self.create_timer(1.0 / rate, self.send_current)
         self.get_logger().info(
-            'Chassis sender: %s -> %s (drive_frame=%s, yaw_mode=%s, max_v=%.2f m/s, max_w=%.2f rad/s)'
+            'Chassis sender: %s -> %s (drive_frame=%s, yaw_mode=%s, heading=%s, max_v=%.2f m/s, max_w=%.2f rad/s)'
             % (self.input_topic, self.radar_pty, self.drive_frame, self.yaw_mode,
-               self.max_translation, self.max_rotation))
+               self.heading_control_mode, self.max_translation, self.max_rotation))
+
+    def on_minor_yaw(self, message):
+        if math.isfinite(message.data):
+            self.minor_yaw_rad = float(message.data)
+            self.minor_yaw_at = time.monotonic()
+
+    def on_goal(self, message):
+        if message.header.frame_id != 'map':
+            return
+        q = message.pose.orientation
+        if not all(math.isfinite(v) for v in (q.x, q.y, q.z, q.w)):
+            return
+        self.target_yaw = _quat_yaw(q)
+
+    def on_dashboard_status(self, message):
+        try:
+            payload = json.loads(message.data)
+        except (ValueError, TypeError):
+            return
+        if payload.get('active_mode') != 'nav' or payload.get('goal_state') in ('canceled', 'aborted'):
+            self.target_yaw = None
 
     def on_velocity(self, message):
         try:
@@ -113,10 +174,48 @@ class OdinChassisSender(Node):
             os.close(self.fd)
             self.fd = None
 
+    def _current_minor_yaw(self, now):
+        if self.minor_yaw_at > 0.0 and now - self.minor_yaw_at <= self.minor_yaw_timeout_sec:
+            return self.minor_yaw_rad, True
+        return 0.0, False
+
+    def _publish_turret_tf(self, minor_yaw_rad):
+        if self.tf_broadcaster is None:
+            return
+        tf_msg = TransformStamped()
+        tf_msg.header.stamp = self.get_clock().now().to_msg()
+        tf_msg.header.frame_id = 'base_link'
+        tf_msg.child_frame_id = 'turret_link'
+        tf_msg.transform.rotation.z = math.sin(minor_yaw_rad * 0.5)
+        tf_msg.transform.rotation.w = math.cos(minor_yaw_rad * 0.5)
+        self.tf_broadcaster.sendTransform(tf_msg)
+
+    def _compute_turret_gimbal_rate(self, minor_yaw_rad):
+        if self.target_yaw is None or self.tf_buffer is None:
+            return 0.0
+        try:
+            tf = self.tf_buffer.lookup_transform('map', 'base_link', Time())
+        except TransformException:
+            return 0.0
+        base_yaw = _quat_yaw(tf.transform.rotation)
+        return turret_heading_rate_deg_s(
+            self.target_yaw, base_yaw, minor_yaw_rad,
+            kp=self.heading_kp,
+            deadband_rad=self.heading_deadband_rad,
+            max_rate_deg_s=self.heading_max_rate_deg_s,
+        )
+
     def send_current(self):
         now = time.monotonic()
         fresh = self.last_cmd_at is not None and now - self.last_cmd_at <= self.timeout
         command = self.last_cmd if fresh else (0.0, 0.0, 0.0, 0.0)
+        minor_yaw_rad = 0.0
+        minor_yaw_fresh = False
+        if self.heading_control_mode == 'turret':
+            minor_yaw_rad, minor_yaw_fresh = self._current_minor_yaw(now)
+            self._publish_turret_tf(minor_yaw_rad)
+            turret_rate = self._compute_turret_gimbal_rate(minor_yaw_rad)
+            command = (command[0], command[1], turret_rate, 0.0)
         connected = self.ensure_port()
         if connected:
             try:
@@ -141,6 +240,8 @@ class OdinChassisSender(Node):
                 'normalized_vx': command[0], 'normalized_vy': command[1],
                 'normalized_wz': command[3], 'gimbal_yaw_deg_s': command[2],
                 'drive_frame': self.drive_frame, 'yaw_mode': self.yaw_mode,
+                'heading_control_mode': self.heading_control_mode,
+                'minor_yaw_rad': minor_yaw_rad, 'minor_yaw_fresh': minor_yaw_fresh,
                 'radar_pty': self.radar_pty,
             })
             self.status_pub.publish(status)
