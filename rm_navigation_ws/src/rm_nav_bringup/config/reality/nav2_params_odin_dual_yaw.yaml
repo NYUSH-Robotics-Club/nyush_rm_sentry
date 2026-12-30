@@ -71,11 +71,13 @@ controller_server:
       batch_size: 1000
       vx_std: 0.25
       vy_std: 0.25
-      wz_std: 0.0
+      # Keep wz_std/wz_max strictly positive: MPPI divides by wz_std^2 and outputs NaN when 0.
+      # odin_chassis_sender (heading_control_mode=turret) discards Nav2 wz anyway.
+      wz_std: 0.10
       vx_max: 0.6
       vx_min: -0.6
       vy_max: 0.6
-      wz_max: 0.0
+      wz_max: 0.5
       ax_max: 2.0
       ax_min: -2.0
       ay_max: 2.0
@@ -260,11 +262,11 @@ velocity_smoother:
     max_velocity:
     - 0.6
     - 0.6
-    - 0.0
+    - 0.5
     min_velocity:
     - -0.6
     - -0.6
-    - 0.0
+    - -0.5
     deadband_velocity:
     - 0.02
     - 0.02
