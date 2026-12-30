@@ -115,11 +115,11 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.5
+        cost_weight: 4.0
         critical_cost: 300.0
         consider_footprint: false
         collision_cost: 1000000.0
-        collision_margin_distance: 0.22
+        collision_margin_distance: 0.20
         near_goal_distance: 1.0
         trajectory_point_step: 3
         inflation_radius: 0.55
@@ -152,14 +152,14 @@ local_costmap:
       height: 4
       resolution: 0.1
       transform_tolerance: 0.5
-      # Robot size 0.50m x 0.50m -> circumscribed radius sqrt(0.25^2 + 0.25^2) ~= 0.354m.
-      robot_radius: 0.36
+      # Measured outer diameter ~0.62 m -> radius 0.31 m + 0.01 m margin.
+      robot_radius: 0.32
       plugins:
       - obstacle_layer
       - inflation_layer
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 3.5
+        cost_scaling_factor: 4.0
         inflation_radius: 0.55
       static_layer:
         map_subscribe_transient_local: true
@@ -177,7 +177,7 @@ local_costmap:
           # keep min_obstacle_height above floor and max_obstacle_height with 0.10 m margin above robot top.
           min_obstacle_height: -0.25
           max_obstacle_height: 0.35
-          obstacle_min_range: 0.15
+          obstacle_min_range: 0.35
           obstacle_max_range: 5.0
           raytrace_min_range: 0.0
           raytrace_max_range: 8.0
@@ -195,8 +195,8 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_link_fake
       use_sim_time: false
-      # Robot size 0.50m x 0.50m -> circumscribed radius sqrt(0.25^2 + 0.25^2) ~= 0.354m.
-      robot_radius: 0.36
+      # Measured outer diameter ~0.62 m -> radius 0.31 m + 0.01 m margin.
+      robot_radius: 0.32
       resolution: 0.1
       transform_tolerance: 0.5
       track_unknown_space: true
@@ -209,8 +209,8 @@ global_costmap:
         map_subscribe_transient_local: true
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 8.0
-        inflation_radius: 0.50
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.55
       always_send_full_costmap: true
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
@@ -225,7 +225,7 @@ global_costmap:
           # keep min_obstacle_height above floor and max_obstacle_height with 0.10 m margin above robot top.
           min_obstacle_height: -0.25
           max_obstacle_height: 0.35
-          obstacle_min_range: 0.15
+          obstacle_min_range: 0.35
           obstacle_max_range: 5.0
           raytrace_min_range: 0.0
           raytrace_max_range: 8.0

@@ -12,6 +12,11 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 
 
+SOURCE_QOS = QoSProfile(
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.VOLATILE,
+)
 CAMERA_QOS = QoSProfile(
     depth=1,
     reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -49,7 +54,7 @@ class OdinCameraPreview(Node):
         self.publisher = self.create_publisher(
             CompressedImage, '/odin_dashboard/camera_preview', CAMERA_QOS)
         self.create_subscription(
-            CompressedImage, '/odin1/image/compressed', self.on_image, CAMERA_QOS)
+            CompressedImage, '/odin1/image/compressed', self.on_image, SOURCE_QOS)
         self.create_timer(1.0 / rate_hz, self.publish_preview)
 
     def on_image(self, message):
