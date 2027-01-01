@@ -1,7 +1,11 @@
 """Pure helpers for the Odin/Nav2 to sentry bridge velocity contract."""
 
+import errno
 import math
+import os
+import select
 import struct
+import time
 
 
 RADAR_HEADER = b'\xa5\x5a'
@@ -124,3 +128,41 @@ def turret_heading_rate_deg_s(target_yaw, base_yaw, minor_yaw,
     rate = math.degrees(kp * error)
     limit = min(max_rate_deg_s, GIMBAL_YAW_MAX_DEG_S)
     return max(-limit, min(limit, rate))
+
+
+def write_all_nonblocking(fd, payload, timeout_sec=0.04, *,
+                          write_fn=os.write, select_fn=select.select,
+                          clock_fn=time.monotonic):
+    """Write an entire frame bundle to a non-blocking PTY/fd without splitting on EAGAIN.
+
+    Raises BlockingIOError if zero bytes could be written before timeout_sec (stream
+    boundary remains intact). Raises OSError if a partial write times out or on any
+    fatal I/O error (caller should close and reopen the fd).
+    """
+    view = memoryview(payload)
+    total = len(view)
+    if total == 0:
+        return 0
+    written = 0
+    deadline = clock_fn() + max(0.0, float(timeout_sec))
+    while written < total:
+        try:
+            n = write_fn(fd, view[written:])
+        except BlockingIOError:
+            remaining = deadline - clock_fn()
+            if remaining <= 0.0:
+                if written == 0:
+                    raise BlockingIOError(errno.EAGAIN, 'PTY write timed out (backpressure)')
+                raise OSError(errno.EIO, f'partial PTY write ({written}/{total} bytes) timed out')
+            _, writable, _ = select_fn([], [fd], [], remaining)
+            if not writable:
+                if written == 0:
+                    raise BlockingIOError(errno.EAGAIN, 'PTY write timed out waiting for writable fd')
+                raise OSError(errno.EIO, f'partial PTY write ({written}/{total} bytes) timed out')
+            continue
+        except InterruptedError:
+            continue
+        if n <= 0:
+            raise OSError(errno.EPIPE, f'PTY write returned {n} after {written}/{total} bytes')
+        written += n
+    return written

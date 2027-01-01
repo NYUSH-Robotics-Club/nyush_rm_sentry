@@ -93,6 +93,9 @@ class OdinFoxgloveControl(Node):
         self.saved_map_mtime = None
         self.last_odom = 0.0
         self.mode_started_at = 0.0
+        self.chassis_link_connected = False
+        self.chassis_link_write_ok = False
+        self.chassis_link_at = 0.0
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose') if NavigateToPose else None
@@ -100,6 +103,7 @@ class OdinFoxgloveControl(Node):
         self.saved_map_pub = self.create_publisher(OccupancyGrid, '/odin_dashboard/map', MAP_QOS)
         self.pose_pub = self.create_publisher(PoseStamped, '/odin_dashboard/pose', 10)
         self.create_subscription(String, '/odin_dashboard/command', self.on_command, 10)
+        self.create_subscription(String, '/odin_dashboard/chassis_link', self.on_chassis_link, 10)
         self.create_subscription(PoseStamped, '/goal_pose', self.on_goal, 10)
         self.create_subscription(Odometry, '/odin1/odometry', self.on_odom, 10)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, MAP_QOS)
@@ -208,6 +212,23 @@ class OdinFoxgloveControl(Node):
     def on_odom(self, unused_msg):
         self.last_odom = time.monotonic()
 
+    def on_chassis_link(self, msg):
+        try:
+            payload = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(payload, dict):
+            return
+        self.chassis_link_connected = bool(payload.get('connected', False))
+        self.chassis_link_write_ok = bool(payload.get('write_ok', self.chassis_link_connected))
+        self.chassis_link_at = time.monotonic()
+
+    def _chassis_link_state(self):
+        fresh = (self.chassis_link_at >= self.mode_started_at and
+                 time.monotonic() - self.chassis_link_at <= 2.5)
+        connected = bool(fresh and self.chassis_link_connected and self.chassis_link_write_ok)
+        return fresh, connected
+
     def on_map(self, msg):
         self.map_msg = msg
 
@@ -293,6 +314,9 @@ class OdinFoxgloveControl(Node):
             raise
         self.active_mode = self.selected_mode
         self.mode_started_at = time.monotonic()
+        self.chassis_link_connected = False
+        self.chassis_link_write_ok = False
+        self.chassis_link_at = 0.0
         self.phase = 'starting'
         self.goal_state = 'idle'
         self.map_msg = None
@@ -382,6 +406,12 @@ class OdinFoxgloveControl(Node):
             return
         if not self.enable_chassis_output:
             self._set_detail('Goal rejected: chassis output is disabled; restart Foxglove launch with enable_chassis_output:=true', error=True)
+            return
+        chassis_fresh, chassis_connected = self._chassis_link_state()
+        if not chassis_connected:
+            reason = (f'chassis bridge PTY ({self.radar_pty}) is disconnected or not writable'
+                      if chassis_fresh else 'odin_chassis_sender status unavailable')
+            self._set_detail(f'Goal rejected: {reason}; start sentry_bridge.py or teleop.sh first', error=True)
             return
         if not self._localized():
             self._set_detail('Goal rejected: Odin has not relocalized', error=True)
@@ -523,8 +553,14 @@ class OdinFoxgloveControl(Node):
             self._set_detail('Odin relocalized; waiting for Nav2' if self.active_mode == 'nav' else 'Odin relocalized')
         if self.active_mode == 'nav' and localized and nav_ready and self.phase == 'waiting_nav2':
             self.phase = 'navigation_ready'
-            self._set_detail('Nav2 ready; select a 2D pose goal on the map' if self.enable_chassis_output
-                             else 'Nav2 ready; chassis output disabled in launch settings')
+            _, chassis_connected = self._chassis_link_state()
+            if not self.enable_chassis_output:
+                self._set_detail('Nav2 ready; chassis output disabled in launch settings')
+            elif chassis_connected:
+                self._set_detail('Nav2 ready; select a 2D pose goal on the map')
+            else:
+                self._set_detail(
+                    f'Nav2 ready, waiting for chassis bridge PTY ({self.radar_pty}); start sentry_bridge.py or teleop.sh')
         self.publish_status(localized, nav_ready)
 
     def publish_status(self, localized=None, nav_ready=None):
@@ -533,6 +569,7 @@ class OdinFoxgloveControl(Node):
         if nav_ready is None:
             nav_ready = bool(self.map_msg is not None and self.nav_client and
                              self.nav_client.wait_for_server(timeout_sec=0.0))
+        chassis_link_fresh, chassis_connected = self._chassis_link_state()
         status = {
             'world': self.world,
             'selected_mode': self.selected_mode,
@@ -545,6 +582,8 @@ class OdinFoxgloveControl(Node):
             'localized': bool(localized),
             'nav_ready': bool(nav_ready),
             'chassis_output_enabled': self.enable_chassis_output,
+            'chassis_link_fresh': bool(chassis_link_fresh),
+            'chassis_connected': bool(chassis_connected),
             'saving': self.save_process is not None,
             'goal_state': self.goal_state,
             'odin_map_exists': (self.world_dir / f'{self.world}.bin').is_file(),

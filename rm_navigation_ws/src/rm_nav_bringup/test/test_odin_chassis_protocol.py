@@ -1,4 +1,6 @@
+import errno
 import math
+import os
 from pathlib import Path
 import struct
 import sys
@@ -9,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from odin_chassis_protocol import (  # noqa: E402
     crc8, crc16_x25, gimbal_scan_frame, normalized_velocity,
     odin_autonomy_frame, odin_navigation_frames, radar_frame,
-    turret_heading_rate_deg_s,
+    turret_heading_rate_deg_s, write_all_nonblocking,
 )
 
 
@@ -96,6 +98,78 @@ class ChassisProtocolTest(unittest.TestCase):
         self.assertGreater(rate_wrap, 0.0)
         # Clamping at max_rate_deg_s
         self.assertEqual(turret_heading_rate_deg_s(math.pi, 0.0, 0.0, kp=2.0, max_rate_deg_s=60.0), 60.0)
+
+    def test_write_all_nonblocking_full_bundle_on_pipe(self):
+        r_fd, w_fd = os.pipe()
+        try:
+            os.set_blocking(w_fd, False)
+            control, velocity = odin_navigation_frames(0.2, -0.1, 15.0)
+            payload = control + velocity
+            written = write_all_nonblocking(w_fd, payload, timeout_sec=0.05)
+            self.assertEqual(written, len(payload))
+            self.assertEqual(os.read(r_fd, len(payload)), payload)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+    def test_write_all_nonblocking_resumes_partial_writes_and_eagain(self):
+        chunks = []
+        plan = [BlockingIOError(errno.EAGAIN, 'busy'), 10, BlockingIOError(errno.EAGAIN, 'busy'), 25]
+        now = [0.0]
+
+        def fake_write(_fd, buf):
+            step = plan.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            data = bytes(buf[:step])
+            chunks.append(data)
+            return len(data)
+
+        def fake_select(_r, w, _x, _timeout):
+            now[0] += 0.005
+            return ([], w, [])
+
+        payload = b'A' * 35
+        written = write_all_nonblocking(
+            99, payload, timeout_sec=0.04,
+            write_fn=fake_write, select_fn=fake_select, clock_fn=lambda: now[0],
+        )
+        self.assertEqual(written, 35)
+        self.assertEqual(b''.join(chunks), payload)
+
+    def test_write_all_nonblocking_distinguishes_clean_eagain_vs_partial_timeout(self):
+        now = [0.0]
+
+        def always_eagain(_fd, _buf):
+            raise BlockingIOError(errno.EAGAIN, 'busy')
+
+        def fake_select_timeout(_r, _w, _x, timeout):
+            now[0] += timeout + 0.001
+            return ([], [], [])
+
+        with self.assertRaises(BlockingIOError):
+            write_all_nonblocking(
+                99, b'X' * 35, timeout_sec=0.02,
+                write_fn=always_eagain, select_fn=fake_select_timeout,
+                clock_fn=lambda: now[0],
+            )
+
+        now[0] = 0.0
+        first = [True]
+
+        def partial_then_eagain(_fd, _buf):
+            if first[0]:
+                first[0] = False
+                return 16
+            raise BlockingIOError(errno.EAGAIN, 'busy')
+
+        with self.assertRaises(OSError) as ctx:
+            write_all_nonblocking(
+                99, b'X' * 35, timeout_sec=0.02,
+                write_fn=partial_then_eagain, select_fn=fake_select_timeout,
+                clock_fn=lambda: now[0],
+            )
+        self.assertNotIsInstance(ctx.exception, BlockingIOError)
 
 
 if __name__ == '__main__':

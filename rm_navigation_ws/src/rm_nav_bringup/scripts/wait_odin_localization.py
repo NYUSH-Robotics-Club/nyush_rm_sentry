@@ -13,7 +13,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from odin_chassis_protocol import gimbal_scan_frame
+from odin_chassis_protocol import gimbal_scan_frame, write_all_nonblocking
 
 
 def yaw_from_quaternion(q):
@@ -75,9 +75,11 @@ class GimbalScan:
         if not self._open():
             return False
         try:
-            if os.write(self.fd, gimbal_scan_frame(rate)) != 16:
-                raise OSError('short robot-control frame write')
+            write_all_nonblocking(self.fd, gimbal_scan_frame(rate), timeout_sec=0.04)
             return True
+        except BlockingIOError as exc:
+            self.node.get_logger().warning(f'Gimbal scan backpressure (EAGAIN): {exc}')
+            return False
         except OSError as exc:
             self.node.get_logger().warning(f'Gimbal scan write failed: {exc}')
             self.close()
@@ -121,7 +123,7 @@ class GimbalScan:
     def stop(self):
         if self.fd is not None:
             try:
-                os.write(self.fd, gimbal_scan_frame(0.0))
+                write_all_nonblocking(self.fd, gimbal_scan_frame(0.0), timeout_sec=0.05)
             except OSError:
                 pass
         self.close()

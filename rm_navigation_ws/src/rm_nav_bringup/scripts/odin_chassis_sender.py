@@ -21,7 +21,7 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformL
 
 from odin_chassis_protocol import (
     GIMBAL_YAW_MAX_DEG_S, gimbal_scan_frame, normalized_velocity, odin_autonomy_frame,
-    odin_navigation_frames, radar_frame, turret_heading_rate_deg_s,
+    odin_navigation_frames, radar_frame, turret_heading_rate_deg_s, write_all_nonblocking,
 )
 
 
@@ -91,7 +91,10 @@ class OdinChassisSender(Node):
         self.tf_broadcaster = None
         self.fd = None
         self.last_error_at = 0.0
+        self.last_minor_yaw_warn_at = 0.0
         self.last_status_at = 0.0
+        self.consecutive_backpressure = 0
+        self.last_write_error = ''
         self.status_pub = self.create_publisher(String, '/odin_dashboard/chassis_link', 10)
         self.create_subscription(Twist, self.input_topic, self.on_velocity, 10)
         if self.heading_control_mode == 'turret':
@@ -129,7 +132,8 @@ class OdinChassisSender(Node):
             payload = json.loads(message.data)
         except (ValueError, TypeError):
             return
-        if payload.get('active_mode') != 'nav' or payload.get('goal_state') in ('canceled', 'aborted'):
+        if payload.get('active_mode') != 'nav' or payload.get('goal_state') in (
+                'idle', 'rejected', 'canceled', 'aborted', 'error'):
             self.target_yaw = None
 
     def on_velocity(self, message):
@@ -213,10 +217,19 @@ class OdinChassisSender(Node):
         minor_yaw_fresh = False
         if self.heading_control_mode == 'turret':
             minor_yaw_rad, minor_yaw_fresh = self._current_minor_yaw(now)
-            self._publish_turret_tf(minor_yaw_rad)
-            turret_rate = self._compute_turret_gimbal_rate(minor_yaw_rad)
+            if minor_yaw_fresh:
+                self._publish_turret_tf(minor_yaw_rad)
+                turret_rate = self._compute_turret_gimbal_rate(minor_yaw_rad)
+            else:
+                turret_rate = 0.0
+                if self.target_yaw is not None and now - self.last_minor_yaw_warn_at >= 5.0:
+                    self.get_logger().warning(
+                        'Stale minor_yaw telemetry (%s); holding turret yaw rate at 0'
+                        % self.minor_yaw_topic)
+                    self.last_minor_yaw_warn_at = now
             command = (command[0], command[1], turret_rate, 0.0)
         connected = self.ensure_port()
+        write_ok = False
         if connected:
             try:
                 control, velocity = odin_navigation_frames(
@@ -224,19 +237,34 @@ class OdinChassisSender(Node):
                     chassis_wz=command[3],
                     chassis_frame=(self.drive_frame == 'chassis'),
                 )
-                if os.write(self.fd, control) != 16 or \
-                        os.write(self.fd, velocity) != 19:
-                    raise OSError('short radar control frame write')
+                write_all_nonblocking(self.fd, control + velocity, timeout_sec=0.04)
+                write_ok = True
+                self.consecutive_backpressure = 0
+                self.last_write_error = ''
+            except BlockingIOError as exc:
+                self.consecutive_backpressure += 1
+                self.last_write_error = str(exc)
+                if self.consecutive_backpressure >= 5:
+                    self.close_port()
+                    connected = False
+                    self.consecutive_backpressure = 0
+                if now - self.last_error_at >= 5.0:
+                    self.get_logger().warning('Radar PTY backpressure (EAGAIN): %s' % exc)
+                    self.last_error_at = now
             except OSError as exc:
                 self.close_port()
                 connected = False
+                self.consecutive_backpressure = 0
+                self.last_write_error = str(exc)
                 if now - self.last_error_at >= 5.0:
                     self.get_logger().warning('Radar PTY write failed: %s' % exc)
                     self.last_error_at = now
         if now - self.last_status_at >= 0.5:
             status = String()
             status.data = json.dumps({
-                'connected': connected, 'nav_command_fresh': fresh,
+                'connected': connected, 'write_ok': write_ok,
+                'last_write_error': self.last_write_error,
+                'nav_command_fresh': fresh,
                 'normalized_vx': command[0], 'normalized_vy': command[1],
                 'normalized_wz': command[3], 'gimbal_yaw_deg_s': command[2],
                 'drive_frame': self.drive_frame, 'yaw_mode': self.yaw_mode,
@@ -250,9 +278,12 @@ class OdinChassisSender(Node):
     def shutdown(self):
         if self.fd is not None:
             try:
-                os.write(self.fd, radar_frame(0.0, 0.0, 0.0))
-                os.write(self.fd, gimbal_scan_frame(0.0))
-                os.write(self.fd, odin_autonomy_frame(False))
+                stop_payload = (
+                    radar_frame(0.0, 0.0, 0.0)
+                    + gimbal_scan_frame(0.0)
+                    + odin_autonomy_frame(False)
+                )
+                write_all_nonblocking(self.fd, stop_payload, timeout_sec=0.05)
             except OSError:
                 pass
         self.close_port()
