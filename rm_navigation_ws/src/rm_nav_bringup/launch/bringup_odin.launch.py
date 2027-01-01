@@ -1,5 +1,6 @@
 """Odin1 mapping, relocalization, and Nav2 bringup for the real sentry."""
 
+import datetime
 import os
 import re
 from pathlib import Path
@@ -7,13 +8,50 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
+    RegisterEventHandler,
+)
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+NAV_BAG_TOPICS = [
+    '/tf',
+    '/tf_static',
+    '/map',
+    '/initialpose',
+    '/odin1/odometry',
+    '/odin1/nav2_odometry',
+    '/odin1/path',
+    '/plan',
+    '/local_plan',
+    '/optimal_trajectory',
+    '/goal_pose',
+    '/navigate_to_pose/_action/feedback',
+    '/navigate_to_pose/_action/status',
+    '/cmd_vel_nav',
+    '/cmd_vel',
+    '/cmd_vel_chassis',
+    '/sentry/minor_yaw_rad',
+    '/local_costmap/costmap',
+    '/local_costmap/costmap_updates',
+    '/local_costmap/published_footprint',
+    '/global_costmap/costmap',
+    '/global_costmap/costmap_updates',
+    '/odin_dashboard/status',
+    '/odin_dashboard/pose',
+    '/odin_dashboard/chassis_link',
+    '/rosout',
+]
 
 
 def _value(context, name):
@@ -209,6 +247,32 @@ def _bringup(context, *unused_args, **unused_kwargs):
         ),
     ]
 
+    record_nav_bag = (_value(context, 'record_nav_bag').lower() == 'true')
+    if record_nav_bag:
+        bag_root = Path(_value(context, 'nav_bag_dir')).expanduser().resolve()
+        bag_root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        bag_path = bag_root / f'{world}_{stamp}'
+        if bag_path.exists():
+            bag_path = bag_root / f'{world}_{stamp}_{os.getpid()}'
+        start_nav.extend([
+            LogInfo(msg=(
+                f'[Odin1] Auto-recording nav diagnostics bag to {bag_path} '
+                f'(profile={robot_profile}, loc={loc_mode}, params={nav_params_file})'
+            )),
+            ExecuteProcess(
+                cmd=[
+                    'ros2', 'bag', 'record',
+                    '--include-hidden-topics',
+                    '--compression-mode', 'message',
+                    '--compression-format', 'zstd',
+                    '-o', str(bag_path),
+                    *NAV_BAG_TOPICS,
+                ],
+                output='screen',
+            ),
+        ])
+
     def _after_map(event, unused_context):
         if event.returncode == 0:
             return [LogInfo(msg='[Odin1] /map ready; starting Nav2 navigation nodes')] + start_nav
@@ -267,5 +331,9 @@ def generate_launch_description():
                               description='gimbal (C-board rotates gimbal-forward to chassis) or chassis (direct FLU)'),
         DeclareLaunchArgument('chassis_yaw_mode', default_value='gimbal',
                               description='gimbal (route Nav2 wz to gimbal yaw) or chassis (route Nav2 wz to swerve chassis wz)'),
+        DeclareLaunchArgument('record_nav_bag', default_value='true',
+                              description='Automatically record lightweight Nav2 diagnostic topics in nav mode'),
+        DeclareLaunchArgument('nav_bag_dir', default_value=str(Path.home() / '.ros' / 'nav_bags'),
+                              description='Directory where automatic navigation diagnostic bags are saved'),
         OpaqueFunction(function=_bringup),
     ])

@@ -27,6 +27,8 @@ def generate_launch_description():
         DeclareLaunchArgument('localization_scan_enabled', default_value='true'),
         DeclareLaunchArgument('localization_scan_rate_deg_s', default_value='60.0'),
         DeclareLaunchArgument('localization_scan_max_duration_sec', default_value='0.0'),
+        DeclareLaunchArgument('record_nav_bag', default_value='true'),
+        DeclareLaunchArgument('nav_bag_dir', default_value=str(Path.home() / '.ros' / 'nav_bags')),
         Node(
             package='rm_nav_bringup', executable='odin_foxglove_control.py',
             name='odin_foxglove_control', output='screen', parameters=[{
@@ -45,6 +47,9 @@ def generate_launch_description():
                     LaunchConfiguration('localization_scan_rate_deg_s'), value_type=float),
                 'localization_scan_max_duration_sec': ParameterValue(
                     LaunchConfiguration('localization_scan_max_duration_sec'), value_type=float),
+                'record_nav_bag': ParameterValue(
+                    LaunchConfiguration('record_nav_bag'), value_type=bool),
+                'nav_bag_dir': LaunchConfiguration('nav_bag_dir'),
             }],
         ),
         Node(

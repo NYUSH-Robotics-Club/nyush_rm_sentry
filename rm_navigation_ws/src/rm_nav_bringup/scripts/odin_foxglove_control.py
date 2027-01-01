@@ -49,6 +49,8 @@ class OdinFoxgloveControl(Node):
         self.declare_parameter('localization_scan_enabled', True)
         self.declare_parameter('localization_scan_rate_deg_s', 60.0)
         self.declare_parameter('localization_scan_max_duration_sec', 0.0)
+        self.declare_parameter('record_nav_bag', True)
+        self.declare_parameter('nav_bag_dir', str(Path.home() / '.ros' / 'nav_bags'))
         self.map_root = Path(self.get_parameter('map_dir').value).expanduser().resolve()
         requested_world = str(self.get_parameter('world').value).strip()
         if requested_world:
@@ -72,6 +74,8 @@ class OdinFoxgloveControl(Node):
         self.localization_scan_enabled = bool(self.get_parameter('localization_scan_enabled').value)
         self.localization_scan_rate = float(self.get_parameter('localization_scan_rate_deg_s').value)
         self.localization_scan_max_duration = float(self.get_parameter('localization_scan_max_duration_sec').value)
+        self.record_nav_bag = bool(self.get_parameter('record_nav_bag').value)
+        self.nav_bag_dir = str(Path(self.get_parameter('nav_bag_dir').value).expanduser().resolve())
         self.selected_mode = 'nav' if (self.world_dir / f'{self.world}.yaml').is_file() else 'mapping'
         self.active_mode = None
         self.process = None
@@ -277,7 +281,9 @@ class OdinFoxgloveControl(Node):
                         f'localization_scan_max_duration_sec:={self.localization_scan_max_duration}'))
         if self.selected_mode == 'nav':
             cmd.extend((f'enable_chassis_output:={str(self.enable_chassis_output).lower()}',
-                        f'radar_pty:={self.radar_pty}'))
+                        f'radar_pty:={self.radar_pty}',
+                        f'record_nav_bag:={str(self.record_nav_bag).lower()}',
+                        f'nav_bag_dir:={self.nav_bag_dir}'))
         try:
             self.process = subprocess.Popen(cmd, stdout=self.process_log,
                                             stderr=subprocess.STDOUT, start_new_session=True)
