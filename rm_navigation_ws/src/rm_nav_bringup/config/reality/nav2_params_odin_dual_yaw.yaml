@@ -151,8 +151,8 @@ local_costmap:
       robot_base_frame: base_link_fake
       use_sim_time: false
       rolling_window: true
-      width: 4
-      height: 4
+      width: 6
+      height: 6
       resolution: 0.05
       transform_tolerance: 0.5
       # Slightly smaller than global_costmap (0.32 m) to prevent transient MPPI deadlocks near walls.

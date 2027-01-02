@@ -107,11 +107,19 @@ def _bringup(context, *unused_args, **unused_kwargs):
     keys['mapping_result_file_name'] = f'{world}.bin'
     keys['sendodom'] = 1
     keys['senddtof'] = 1
-    keys['sendcloudslam'] = 1 if mode == 'mapping' else 0
+    # Per-map opt-in for the two Odin1 Dashboard previews in native navigation.
+    # Removing the marker restores the supervisor's low-bandwidth defaults.
+    dashboard_streams = (
+        mode == 'nav' and loc_mode == 'odin'
+        and (world_dir / 'odin_nav_dashboard_streams.enabled').is_file()
+    )
+    keys['sendcloudslam'] = int(mode == 'mapping' or dashboard_streams)
     # The dashboard uses the device's JPEG stream. The current driver gates
     # both raw and compressed image publication behind sendrgb.
-    keys['sendrgb'] = 1
-    keys['sendrgbcompressed'] = 1
+    # An explicit dashboard opt-in takes precedence over send_rgb:=false.
+    send_rgb = dashboard_streams or (_value(context, 'send_rgb').lower() == 'true')
+    keys['sendrgb'] = 1 if send_rgb else 0
+    keys['sendrgbcompressed'] = 1 if send_rgb else 0
     keys['sendcloudrender'] = 0
     # Nav2 and tf2 need timestamps on the host ROS clock axis.
     keys['use_host_ros_time'] = 2
@@ -264,6 +272,7 @@ def _bringup(context, *unused_args, **unused_kwargs):
                 cmd=[
                     'ros2', 'bag', 'record',
                     '--include-hidden-topics',
+                    '--max-bag-size', '536870912',
                     '--compression-mode', 'message',
                     '--compression-format', 'zstd',
                     '-o', str(bag_path),
@@ -331,8 +340,10 @@ def generate_launch_description():
                               description='gimbal (C-board rotates gimbal-forward to chassis) or chassis (direct FLU)'),
         DeclareLaunchArgument('chassis_yaw_mode', default_value='gimbal',
                               description='gimbal (route Nav2 wz to gimbal yaw) or chassis (route Nav2 wz to swerve chassis wz)'),
-        DeclareLaunchArgument('record_nav_bag', default_value='true',
-                              description='Automatically record lightweight Nav2 diagnostic topics in nav mode'),
+        DeclareLaunchArgument('send_rgb', default_value='true',
+                              description='Publish Odin1 RGB/JPEG streams (set false to reduce SDK queue load)'),
+        DeclareLaunchArgument('record_nav_bag', default_value='false',
+                              description='Automatically record Nav2 diagnostic topics in nav mode (opt-in to save CPU/disk)'),
         DeclareLaunchArgument('nav_bag_dir', default_value=str(Path.home() / '.ros' / 'nav_bags'),
                               description='Directory where automatic navigation diagnostic bags are saved'),
         OpaqueFunction(function=_bringup),

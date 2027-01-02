@@ -27,7 +27,9 @@ def generate_launch_description():
         DeclareLaunchArgument('localization_scan_enabled', default_value='true'),
         DeclareLaunchArgument('localization_scan_rate_deg_s', default_value='60.0'),
         DeclareLaunchArgument('localization_scan_max_duration_sec', default_value='0.0'),
-        DeclareLaunchArgument('record_nav_bag', default_value='true'),
+        DeclareLaunchArgument('send_rgb', default_value='true',
+                              description='Publish Odin1 RGB/JPEG streams (set false to reduce SDK queue load)'),
+        DeclareLaunchArgument('record_nav_bag', default_value='false'),
         DeclareLaunchArgument('nav_bag_dir', default_value=str(Path.home() / '.ros' / 'nav_bags')),
         Node(
             package='rm_nav_bringup', executable='odin_foxglove_control.py',
@@ -47,6 +49,8 @@ def generate_launch_description():
                     LaunchConfiguration('localization_scan_rate_deg_s'), value_type=float),
                 'localization_scan_max_duration_sec': ParameterValue(
                     LaunchConfiguration('localization_scan_max_duration_sec'), value_type=float),
+                'send_rgb': ParameterValue(
+                    LaunchConfiguration('send_rgb'), value_type=bool),
                 'record_nav_bag': ParameterValue(
                     LaunchConfiguration('record_nav_bag'), value_type=bool),
                 'nav_bag_dir': LaunchConfiguration('nav_bag_dir'),

@@ -162,7 +162,7 @@ def write_all_nonblocking(fd, payload, timeout_sec=0.04, *,
             continue
         except InterruptedError:
             continue
-        if n <= 0:
+        if n <= 0 or n > total - written:
             raise OSError(errno.EPIPE, f'PTY write returned {n} after {written}/{total} bytes')
         written += n
     return written

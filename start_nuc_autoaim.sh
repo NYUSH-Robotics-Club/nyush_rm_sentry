@@ -7,6 +7,7 @@
 #   ./start_nuc_autoaim.sh bridge                       # Start unified vision+radar C-board bridge
 #   ./start_nuc_autoaim.sh preview [--web-port 8888]    # Live Hikvision + OpenVINO detection (no TX)
 #   ./start_nuc_autoaim.sh aim [--web-port 8888]        # Live Hikvision + OpenVINO auto-aim (--send)
+#   ./start_nuc_autoaim.sh arm [--duration SEC]         # Arm C-board autonomy (chassis=0, auto-disarm on exit)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +22,7 @@ LOG_INTERVAL="${VISION_LOG_INTERVAL:-30}"
 
 CMD="${1:-}"
 if [[ -z "${CMD}" ]]; then
-  echo "Usage: $0 {bridge|preview|aim} [extra args]" >&2
+  echo "Usage: $0 {bridge|preview|aim|arm} [extra args]" >&2
   exit 2
 fi
 shift || true
@@ -101,6 +102,74 @@ run_vision() {
   exec "${VISION_BIN}" "${args[@]}"
 }
 
+run_arm() {
+  local duration="0"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --duration)
+        duration="${2:-0}"
+        shift 2
+        ;;
+      --duration=*)
+        duration="${1#*=}"
+        shift
+        ;;
+      *)
+        echo "ERROR: Unknown arm argument: $1 (supported: --duration SEC)" >&2
+        exit 2
+        ;;
+    esac
+  done
+  if [[ ! -e "${RADAR_PTY}" ]]; then
+    echo "ERROR: Radar PTY not found: ${RADAR_PTY}" >&2
+    echo "Start the unified bridge first: $0 bridge" >&2
+    exit 1
+  fi
+  echo "[sentry-autoaim] Arming C-board autonomy via ${RADAR_PTY} (duration=${duration}s, 0=until Ctrl+C; chassis=0, auto-disarm on exit)"
+  exec /usr/bin/python3 -u - "${RADAR_PTY}" "${duration}" "${SCRIPT_DIR}/rm_navigation_ws/src/rm_nav_bringup/scripts" <<'PY'
+import os
+import signal
+import sys
+import time
+
+pty_path = sys.argv[1]
+duration = float(sys.argv[2])
+proto_dir = sys.argv[3]
+sys.path.insert(0, proto_dir)
+
+from odin_chassis_protocol import odin_autonomy_frame, radar_frame, write_all_nonblocking
+
+stop = False
+
+def handle_signal(signum, frame):
+    global stop
+    stop = True
+
+signal.signal(signal.SIGINT, handle_signal)
+signal.signal(signal.SIGTERM, handle_signal)
+
+fd = os.open(pty_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+arm_payload = odin_autonomy_frame(True) + radar_frame(0.0, 0.0, 0.0)
+disarm_payload = odin_autonomy_frame(False) + radar_frame(0.0, 0.0, 0.0)
+start = time.monotonic()
+try:
+    while not stop:
+        if duration > 0.0 and (time.monotonic() - start) >= duration:
+            break
+        write_all_nonblocking(fd, arm_payload, timeout_sec=0.05)
+        time.sleep(0.05)
+finally:
+    for _ in range(3):
+        try:
+            write_all_nonblocking(fd, disarm_payload, timeout_sec=0.05)
+        except Exception:
+            pass
+        time.sleep(0.02)
+    os.close(fd)
+    print(f"[sentry-autoaim] Disarmed C-board cleanly after {time.monotonic() - start:.1f}s", flush=True)
+PY
+}
+
 case "${CMD}" in
   bridge)
     run_bridge "$@"
@@ -111,8 +180,11 @@ case "${CMD}" in
   aim)
     run_vision true "$@"
     ;;
+  arm)
+    run_arm "$@"
+    ;;
   *)
-    echo "Usage: $0 {bridge|preview|aim} [extra args]" >&2
+    echo "Usage: $0 {bridge|preview|aim|arm} [extra args]" >&2
     exit 2
     ;;
 esac

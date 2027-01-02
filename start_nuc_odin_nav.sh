@@ -14,7 +14,8 @@ MAP_DIR="${ODIN_MAP_DIR:-${HOME}/.ros/odin_maps}"
 IMU_TO_BASE="${ODIN_IMU_TO_BASE:--0.12 0 -0.40 0 0 3.141592653589793}"
 RADAR_PTY="${SENTRY_RADAR_PTY:-/tmp/nyush-rm-sentry-radar}"
 ROBOT_PROFILE="${ODIN_ROBOT_PROFILE:-sentry_swerve_dual_yaw}"
-RECORD_NAV_BAG="${RECORD_NAV_BAG:-true}"
+SEND_RGB="${ODIN_SEND_RGB:-true}"
+RECORD_NAV_BAG="${RECORD_NAV_BAG:-false}"
 NAV_BAG_DIR="${NAV_BAG_DIR:-${HOME}/.ros/nav_bags}"
 
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -52,6 +53,7 @@ case "${CMD}" in
       mode:=nav localization_mode:="${LOC_MODE}" robot_profile:="${ROBOT_PROFILE}" world:="${WORLD}" \
       map_dir:="${MAP_DIR}" imu_to_base:="${IMU_TO_BASE}" radar_pty:="${RADAR_PTY}" \
       enable_chassis_output:="${ENABLE_CHASSIS_OUTPUT:-true}" \
+      send_rgb:="${SEND_RGB}" \
       record_nav_bag:="${RECORD_NAV_BAG}" nav_bag_dir:="${NAV_BAG_DIR}"
     ;;
   foxglove)
@@ -67,6 +69,7 @@ case "${CMD}" in
       map_dir:="${MAP_DIR}"
       imu_to_base:="${IMU_TO_BASE}"
       radar_pty:="${RADAR_PTY}"
+      send_rgb:="${SEND_RGB}"
       record_nav_bag:="${RECORD_NAV_BAG}"
       nav_bag_dir:="${NAV_BAG_DIR}"
     )

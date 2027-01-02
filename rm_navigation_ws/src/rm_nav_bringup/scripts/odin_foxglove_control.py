@@ -49,7 +49,8 @@ class OdinFoxgloveControl(Node):
         self.declare_parameter('localization_scan_enabled', True)
         self.declare_parameter('localization_scan_rate_deg_s', 60.0)
         self.declare_parameter('localization_scan_max_duration_sec', 0.0)
-        self.declare_parameter('record_nav_bag', True)
+        self.declare_parameter('send_rgb', True)
+        self.declare_parameter('record_nav_bag', False)
         self.declare_parameter('nav_bag_dir', str(Path.home() / '.ros' / 'nav_bags'))
         self.map_root = Path(self.get_parameter('map_dir').value).expanduser().resolve()
         requested_world = str(self.get_parameter('world').value).strip()
@@ -74,6 +75,7 @@ class OdinFoxgloveControl(Node):
         self.localization_scan_enabled = bool(self.get_parameter('localization_scan_enabled').value)
         self.localization_scan_rate = float(self.get_parameter('localization_scan_rate_deg_s').value)
         self.localization_scan_max_duration = float(self.get_parameter('localization_scan_max_duration_sec').value)
+        self.send_rgb = bool(self.get_parameter('send_rgb').value)
         self.record_nav_bag = bool(self.get_parameter('record_nav_bag').value)
         self.nav_bag_dir = str(Path(self.get_parameter('nav_bag_dir').value).expanduser().resolve())
         self.selected_mode = 'nav' if (self.world_dir / f'{self.world}.yaml').is_file() else 'mapping'
@@ -294,7 +296,8 @@ class OdinFoxgloveControl(Node):
                f'mode:={self.selected_mode}', f'localization_mode:={self.localization_mode}',
                f'robot_profile:={self.robot_profile}',
                f'world:={self.world}',
-               f'map_dir:={self.map_root}', f'imu_to_base:={self.mount}', 'nav_rviz:=false']
+               f'map_dir:={self.map_root}', f'imu_to_base:={self.mount}',
+               f'send_rgb:={str(self.send_rgb).lower()}', 'nav_rviz:=false']
         if self.selected_mode in ('relocalization', 'nav'):
             cmd.extend((f'radar_pty:={self.radar_pty}',
                         f'localization_scan_enabled:={str(self.localization_scan_enabled).lower()}',
@@ -561,6 +564,21 @@ class OdinFoxgloveControl(Node):
             else:
                 self._set_detail(
                     f'Nav2 ready, waiting for chassis bridge PTY ({self.radar_pty}); start sentry_bridge.py or teleop.sh')
+        elif (self.active_mode == 'nav' and self.phase == 'navigation_ready' and
+                self.enable_chassis_output and self.goal_state == 'idle' and
+                self.detail.startswith('Nav2 ready, waiting for chassis bridge PTY')):
+            _, chassis_connected = self._chassis_link_state()
+            if chassis_connected:
+                self._set_detail('Nav2 ready; select a 2D pose goal on the map')
+        if (self.active_mode == 'nav' and self.enable_chassis_output and
+                self.goal_handle is not None and self.goal_state == 'active'):
+            _, chassis_connected = self._chassis_link_state()
+            if not chassis_connected:
+                self.goal_handle.cancel_goal_async()
+                self.goal_state = 'canceling'
+                self._set_detail(
+                    f'Chassis bridge PTY ({self.radar_pty}) disconnected mid-goal; canceling active Nav2 goal',
+                    error=True)
         self.publish_status(localized, nav_ready)
 
     def publish_status(self, localized=None, nav_ready=None):
